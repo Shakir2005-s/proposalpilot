@@ -1,0 +1,10 @@
+{
+  "name": "proposalpilot-backend",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p .",
+    "start": "node dist/index.js"
+  }
+}
