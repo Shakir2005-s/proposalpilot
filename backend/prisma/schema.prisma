@@ -7,4 +7,114 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-// Prisma schema will be added later to match ER diagram.
+model User {
+  id    String   @id @default(uuid()) @db.Uuid
+  name  String
+  email String
+
+  skills            Skill[]
+  portfolioProjects PortfolioProject[]
+  analyses          Analysis[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Skill {
+  id      String @id @default(uuid()) @db.Uuid
+  userId  String @db.Uuid
+  name    String
+
+  user User @relation(fields: [userId], references: [id])
+}
+
+model PortfolioProject {
+  id      String @id @default(uuid()) @db.Uuid
+  userId  String @db.Uuid
+  title   String
+  description String
+  url     String
+
+  user User @relation(fields: [userId], references: [id])
+  analysisMatches AnalysisPortfolioMatch[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Job {
+  id          String   @id @default(uuid()) @db.Uuid
+  title       String
+  description String
+  clientName String
+  source      String
+  createdAt   DateTime @default(now())
+
+  analyses Analysis[]
+
+  @@unique([title, clientName])
+}
+
+model Analysis {
+  id         String @id @default(uuid()) @db.Uuid
+  userId     String @db.Uuid
+  jobId      String @db.Uuid
+  status     String
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+  job  Job  @relation(fields: [jobId], references: [id])
+
+  research       Research?
+  fitAssessment  FitAssessment?
+  proposal       Proposal?
+  analysisMatches AnalysisPortfolioMatch[]
+}
+
+model AnalysisPortfolioMatch {
+  id                   String @id @default(uuid()) @db.Uuid
+  analysisId           String @db.Uuid
+  portfolioProjectId   String @db.Uuid
+  relevanceReason     String
+
+  analysis       Analysis @relation(fields: [analysisId], references: [id])
+  portfolioProject PortfolioProject @relation(fields: [portfolioProjectId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Research {
+  id         String @id @default(uuid()) @db.Uuid
+  analysisId String @unique @db.Uuid
+  summary    String
+  sources    Json
+
+  analysis Analysis @relation(fields: [analysisId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model FitAssessment {
+  id          String @id @default(uuid()) @db.Uuid
+  analysisId  String @unique @db.Uuid
+  score       Int
+  recommendation String
+  strengths   Json
+  gaps        Json
+
+  analysis Analysis @relation(fields: [analysisId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Proposal {
+  id         String @id @default(uuid()) @db.Uuid
+  analysisId String @unique @db.Uuid
+  content    String
+  createdAt  DateTime @default(now())
+
+  analysis Analysis @relation(fields: [analysisId], references: [id])
+}
