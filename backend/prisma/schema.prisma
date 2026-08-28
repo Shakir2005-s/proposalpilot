@@ -60,6 +60,7 @@ model Analysis {
   userId     String @db.Uuid
   jobId      String @db.Uuid
   status     String
+  errorMessage String?
   createdAt  DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id])
