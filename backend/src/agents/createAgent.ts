@@ -1,15 +1,14 @@
-import type { AgentInput, AgentResult, Logger, ToolResult } from '../llm/types';
-import type { GroqClient } from '../llm/GroqClient';
+import type { AgentInput, AgentResult, LLMProvider, Logger, ToolResult } from '../llm/types';
 
-export type ToolFunction<Input = unknown, Output = unknown> = (
-  input: Input
+export type ToolFunction<Output = unknown> = (
+  input: unknown
 ) => Promise<ToolResult<Output>>;
 
 export type AgentOptions<I = unknown> = {
   name: string;
   systemPrompt: string;
-  tools?: Record<string, ToolFunction<unknown, unknown>>;
-  llm?: GroqClient;
+  tools?: Record<string, ToolFunction>;
+  llm?: LLMProvider;
   logger: Logger;
 };
 
