@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import * as jobsService from '../services/jobs.service';
 import { validateUuid } from '../utils/validation';
+import prisma from '../lib/prisma';
 
 export async function getJobs(req: Request, res: Response, next: NextFunction) {
   try {
@@ -24,6 +25,41 @@ export async function getJobById(req: Request, res: Response, next: NextFunction
     }
 
     res.json(job);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getLatestAnalysis(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params;
+    if (!validateUuid(id)) {
+      return res.status(400).json({ error: 'Invalid job id' });
+    }
+
+    const job = await jobsService.getJobById(id);
+    if (!job) {
+      return res.status(404).json({ error: 'Not Found' });
+    }
+
+    const analysis = await prisma.analysis.findFirst({
+      where: { jobId: id },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        research: true,
+        fitAssessment: true,
+        proposal: true,
+        analysisMatches: {
+          include: { portfolioProject: true },
+        },
+      },
+    });
+
+    if (!analysis) {
+      return res.status(404).json({ error: 'No analysis found for this job' });
+    }
+
+    res.json(analysis);
   } catch (err) {
     next(err);
   }
