@@ -1,30 +1,53 @@
-import type { LLMResponse } from './types';
-import { retry } from './retry';
+import Groq from 'groq-sdk';
+import type { LLMProvider, LLMResponse } from './types';
 
-export class GroqClient {
-  private apiKey: string;
+const DEFAULT_MODEL = 'llama-3.3-70b-versatile';
+const DEFAULT_TIMEOUT_MS = 30_000;
 
-  constructor(apiKey?: string) {
+export class GroqClient implements LLMProvider {
+  private client: Groq;
+  private model: string;
+
+  constructor(apiKey: string, model?: string) {
     if (!apiKey) {
       throw new Error('GROQ_API_KEY is required to initialize GroqClient');
     }
-    this.apiKey = apiKey;
+    this.model = model || DEFAULT_MODEL;
+    this.client = new Groq({
+      apiKey,
+      timeout: DEFAULT_TIMEOUT_MS,
+      maxRetries: 0,
+    });
   }
 
-  // This is a stubbed call to the real LLM provider. It validates API key
-  // presence and returns a deterministic response. Replace with real SDK calls later.
   async generate<T = unknown>(prompt: string): Promise<LLMResponse<T>> {
-    // Do not log the prompt or api key here.
-    const work = async () => {
-      const out = { text: `Stub response for prompt length ${prompt.length}` } as unknown as T;
-      return { success: true, output: out } as LLMResponse<T>;
-    };
+    try {
+      const response = await this.client.chat.completions.create({
+        model: this.model,
+        messages: [{ role: 'user', content: prompt }],
+      });
 
-    return retry(work, { retries: 1, delayMs: 100 });
+      const content = response.choices?.[0]?.message?.content;
+      if (content == null) {
+        throw new Error('Provider returned no generated content');
+      }
+
+      return { success: true, output: content as unknown as T };
+    } catch (err) {
+      if (err instanceof Error) {
+        // Re-throw known provider/connection/timeout errors with controlled message
+        throw new Error(`Provider error: ${err.message}`);
+      }
+      throw new Error('Provider error: Unknown error');
+    }
   }
 }
 
 export function createGroqClientFromEnv(): GroqClient {
   const key = process.env.GROQ_API_KEY;
-  return new GroqClient(key);
+  if (!key) {
+    throw new Error('GROQ_API_KEY environment variable is required');
+  }
+  const model = process.env.GROQ_MODEL || DEFAULT_MODEL;
+  return new GroqClient(key, model);
 }

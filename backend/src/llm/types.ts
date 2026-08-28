@@ -28,3 +28,7 @@ export interface LLMResponse<T = unknown> {
   success: boolean;
   output: T | null;
 }
+
+export interface LLMProvider {
+  generate<T = unknown>(prompt: string): Promise<LLMResponse<T>>;
+}
