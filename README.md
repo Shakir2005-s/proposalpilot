@@ -359,3 +359,9 @@ The frontend currently has no automated tests. There is no lint configured for t
 ## Contributing
 
 Follow normal Git workflow against feature branches; include unit/integration tests where appropriate. Target code stays in `backend/` and `frontend/`; this README and `prompts.md` describe verified state only.
+
+## Known limitation: no session/cross-analysis memory
+
+The current pipeline (research, portfolio, fit-score, writer agents) is stateless per stage — each agent receives a single-shot prompt built from explicit function arguments, with no persisted conversation history the way the Phase 2 createAgent factory's closure-based messages array provided. Data does flow correctly between pipeline stages via arguments (research/portfolio results are passed into fitScoreAgent, fitScoreAgent's result into writerAgent), but there is no memory of past analyses across separate runs for the same user, and no in-agent multi-turn memory within a single stage.
+
+This is a gap against the original proposal's stated "session memory keeps track of the current job and portfolio" and "past proposals and client research get stored... so matching gets better" claims. Deferring this to Week 7 as a secondary AI feature (using past Analysis/Research rows as retrieval context for new analyses), rather than retrofitting it now, since the current pipeline works end-to-end and the risk of destabilizing working code outweighs adding this mid-week.
