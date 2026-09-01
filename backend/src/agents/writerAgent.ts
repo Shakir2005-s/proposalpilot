@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { createConsoleLogger } from '../llm/logger';
 import type { AgentInput, AgentResult, LLMProvider } from '../llm/types';
+import type { MemoryStore } from '../memory/types';
+import { formatMemoryForPrompt } from '../memory/formatMemory';
 
 export type WriterResearchInput = {
   summary: string;
@@ -29,6 +31,7 @@ export type WriterJobInput = {
 };
 
 export type WriterInput = {
+  userId: string;
   job: WriterJobInput;
   research: WriterResearchInput;
   portfolio: WriterPortfolioInput;
@@ -83,6 +86,7 @@ function buildWriterPrompt(
   research: WriterResearchInput,
   portfolio: WriterPortfolioInput,
   fitScore: WriterFitScoreInput,
+  memoryContext: string,
 ): string {
   const jobBlock = [
     `Title: ${job.title}`,
@@ -106,6 +110,11 @@ function buildWriterPrompt(
     ? fitScore.gaps.map((g) => `- ${g}`).join('\n')
     : 'None identified.';
 
+  const memoryBlock =
+    memoryContext.length > 0
+      ? `\n${memoryContext}\n`
+      : '\nNo saved user preferences.\n';
+
   return `You are an expert freelance proposal writer. Write a personalized proposal for the following job opportunity.
 
 JOB INFORMATION:
@@ -125,6 +134,8 @@ ${strengthsBlock}
 Gaps to Address:
 ${gapsBlock}
 
+USER PROPOSAL PREFERENCES:
+${memoryBlock}
 Write a concise, professional proposal that:
 1. Opens with a brief, engaging introduction referencing the specific job or client
 2. Highlights the most relevant portfolio projects and why they matter for this job
@@ -138,6 +149,7 @@ RULES:
 - Tailor every section to this specific job — do NOT use generic filler
 - Reference specific portfolio projects or skills where relevant
 - Keep the tone confident but not arrogant
+- Honor the user proposal preferences above when they do not conflict with the job or verified portfolio information
 - Respond ONLY with the JSON object, no additional text
 
 You MUST respond with a valid JSON object in exactly this format:
@@ -146,7 +158,7 @@ You MUST respond with a valid JSON object in exactly this format:
 }`;
 }
 
-export function createWriterAgent({ llm }: { llm: LLMProvider }) {
+export function createWriterAgent({ llm, memory }: { llm: LLMProvider; memory?: MemoryStore }) {
   async function runWriter(
     input: AgentInput<WriterInput>
   ): Promise<AgentResult<WriterOutput>> {
@@ -170,7 +182,22 @@ export function createWriterAgent({ llm }: { llm: LLMProvider }) {
 
     logger.info('[Agent:writerAgent] started', { jobId: input.jobId });
 
-    const prompt = buildWriterPrompt(job, research, portfolio, fitScore);
+    // Retrieve the user's saved memory and inject it as prompt context so it
+    // can influence proposal generation. If no memory store is wired, or the
+    // user has no memory, an empty/default context is used safely.
+    let memoryContext = '';
+    const userId = input.payload?.userId;
+    if (memory && userId) {
+      const items = await memory.getAllForUser(userId);
+      memoryContext = formatMemoryForPrompt(items);
+      logger.info('[Agent:writerAgent] memory loaded', {
+        jobId: input.jobId,
+        userId,
+        itemCount: items.length,
+      });
+    }
+
+    const prompt = buildWriterPrompt(job, research, portfolio, fitScore, memoryContext);
     const llmResponse = await llm.generate<string>(prompt);
 
     if (!llmResponse.success || !llmResponse.output) {

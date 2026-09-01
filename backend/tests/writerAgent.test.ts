@@ -65,16 +65,31 @@ function makeInput(
     research: WriterInput['research'];
     portfolio: WriterInput['portfolio'];
     fitScore: WriterInput['fitScore'];
-  }>
+  }> & { userId?: string }
 ): { jobId: string; payload: WriterInput } {
   return {
     jobId: 'test-job',
     payload: {
+      userId: overrides?.userId ?? 'u-test',
       job: overrides?.job ?? SAMPLE_JOB,
       research: overrides?.research ?? SAMPLE_RESEARCH,
       portfolio: overrides?.portfolio ?? SAMPLE_PORTFOLIO,
       fitScore: overrides?.fitScore ?? SAMPLE_FIT,
     },
+  };
+}
+
+function fakeMemory(items: { key: string; value: string }[] = []) {
+  const memoryItems = items.map((it, i) => ({
+    id: `m-${i}`,
+    userId: 'u-test',
+    key: it.key,
+    value: it.value,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  }));
+  return {
+    getAllForUser: vi.fn().mockResolvedValue(memoryItems),
   };
 }
 
@@ -464,6 +479,88 @@ describe('Writer Agent', () => {
 
       expect(source).not.toContain('GroqClient');
       expect(source).not.toContain('groq');
+    });
+  });
+
+  describe('memory integration', () => {
+    it('injects saved user memory into the prompt', async () => {
+      const llm = fakeLlmJson(VALID_OUTPUT);
+      const memory = fakeMemory([
+        { key: 'tone', value: 'professional but friendly' },
+        { key: 'length', value: 'concise' },
+      ]);
+
+      const agent = createWriterAgent({ llm, memory });
+      await agent.runWriter(makeInput());
+
+      expect(memory.getAllForUser).toHaveBeenCalledTimes(1);
+      expect(memory.getAllForUser).toHaveBeenCalledWith('u-test');
+
+      const prompt = llm.generate.mock.calls[0][0] as string;
+      expect(prompt).toContain('USER PROPOSAL PREFERENCES:');
+      expect(prompt).toContain('- tone: professional but friendly');
+      expect(prompt).toContain('- length: concise');
+    });
+
+    it('renders stable instructions as memory context', async () => {
+      const llm = fakeLlmJson(VALID_OUTPUT);
+      const memory = fakeMemory([
+        { key: 'honesty', value: 'do not exaggerate my experience' },
+        { key: 'tone', value: 'friendly' },
+      ]);
+
+      const agent = createWriterAgent({ llm, memory });
+      await agent.runWriter(makeInput());
+
+      const prompt = llm.generate.mock.calls[0][0] as string;
+      expect(prompt).toContain('- honesty: do not exaggerate my experience');
+      expect(prompt).toContain('- tone: friendly');
+    });
+
+    it('works with no memory store and produces safe default context', async () => {
+      const llm = fakeLlmJson(VALID_OUTPUT);
+      const agent = createWriterAgent({ llm });
+
+      const result = await agent.runWriter(makeInput());
+      expect(result.data.proposalText).toBe(VALID_OUTPUT.proposalText);
+      expect(llm.generate).toHaveBeenCalledTimes(1);
+    });
+
+    it('works with empty memory and produces a safe default context', async () => {
+      const llm = fakeLlmJson(VALID_OUTPUT);
+      const memory = fakeMemory([]);
+
+      const agent = createWriterAgent({ llm, memory });
+      await agent.runWriter(makeInput());
+
+      const prompt = llm.generate.mock.calls[0][0] as string;
+      // No preferences, but a neutral "no saved preferences" line is present.
+      expect(prompt).toContain('USER PROPOSAL PREFERENCES:');
+      expect(prompt).toContain('No saved user preferences.');
+      // The bad memory items / preference lines must not leak.
+      expect(prompt).not.toContain('- tone:');
+    });
+
+    it('does not query memory when userId is missing', async () => {
+      const llm = fakeLlmJson(VALID_OUTPUT);
+      const memory = fakeMemory([{ key: 'tone', value: 'friendly' }]);
+
+      const agent = createWriterAgent({ llm, memory });
+      await agent.runWriter(makeInput({ userId: '' }));
+
+      expect(memory.getAllForUser).not.toHaveBeenCalled();
+      const prompt = llm.generate.mock.calls[0][0] as string;
+      expect(prompt).toContain('No saved user preferences.');
+    });
+
+    it('only retrieves memory for the payload userId (isolation)', async () => {
+      const llm = fakeLlmJson(VALID_OUTPUT);
+      const memory = fakeMemory([{ key: 'tone', value: 'formal' }]);
+
+      const agent = createWriterAgent({ llm, memory });
+      await agent.runWriter(makeInput({ userId: 'u-owner' }));
+
+      expect(memory.getAllForUser).toHaveBeenCalledWith('u-owner');
     });
   });
 });

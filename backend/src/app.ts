@@ -4,6 +4,7 @@ import notFound from './middleware/notFound';
 import errorHandler from './middleware/errorHandler';
 import jobsRouter from './routes/jobs';
 import jobAnalysisRouter from './routes/analysis';
+import usersRouter from './routes/users';
 
 const app = express();
 
@@ -14,6 +15,7 @@ app.get('/health', (_req, res) => res.json({ status: 'ok' }));
 
 app.use('/jobs', jobsRouter);
 app.use('/jobs', jobAnalysisRouter);
+app.use('/users', usersRouter);
 
 app.use(notFound);
 

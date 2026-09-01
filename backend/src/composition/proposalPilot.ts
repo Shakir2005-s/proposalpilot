@@ -1,9 +1,11 @@
 import 'dotenv/config';
 import { createProposalPilot } from '../agents/supervisor';
 import { createGroqClientFromEnv } from '../llm/GroqClient';
+import { createPostgresMemoryStore } from '../memory/PostgresMemoryStore';
 
 const llm = createGroqClientFromEnv();
-const proposalPilot = createProposalPilot({ llm });
+const memory = createPostgresMemoryStore();
+const proposalPilot = createProposalPilot({ llm, memory });
 
 export const { runProposalPilot } = proposalPilot;
 

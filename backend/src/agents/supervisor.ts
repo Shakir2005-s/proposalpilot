@@ -1,6 +1,7 @@
 import prisma from '../lib/prisma';
 import { createConsoleLogger } from '../llm/logger';
 import type { LLMProvider } from '../llm/types';
+import type { MemoryStore } from '../memory/types';
 import { createResearchAgent } from './researchAgent';
 import { createPortfolioAgent } from './portfolioAgent';
 import { createFitScoreAgent, type FitScoreOutput } from './fitScoreAgent';
@@ -24,11 +25,11 @@ function safeErrorMessage(err: unknown): string {
   return 'Internal workflow error';
 }
 
-export function createProposalPilot({ llm }: { llm: LLMProvider }) {
+export function createProposalPilot({ llm, memory }: { llm: LLMProvider; memory?: MemoryStore }) {
   const researchAgent = createResearchAgent({ llm });
   const portfolioAgent = createPortfolioAgent({ llm });
   const fitScoreAgent = createFitScoreAgent({ llm });
-  const writerAgent = createWriterAgent({ llm });
+  const writerAgent = createWriterAgent({ llm, memory });
 
   async function runProposalPilot(jobId: string, userId: string): Promise<FinalResult> {
     logger.info('Supervisor starting', { jobId, userId });
@@ -167,7 +168,7 @@ export function createProposalPilot({ llm }: { llm: LLMProvider }) {
           logger.info('[Step 3] Writer started');
           const writerAgentResult = await writerAgent.runWriter({
             jobId,
-            payload: { job, research: researchResult.data, portfolio: portfolioResult.data, fitScore: fitResult },
+            payload: { userId, job, research: researchResult.data, portfolio: portfolioResult.data, fitScore: fitResult },
           });
           const writerResult = writerAgentResult.data;
 

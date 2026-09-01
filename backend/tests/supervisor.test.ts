@@ -153,6 +153,16 @@ describe('Supervisor workflow', () => {
     expect(mockPrisma.analysis.create).not.toHaveBeenCalled();
   });
 
+  it('passes userId to the Writer so memory retrieval is user-scoped', async () => {
+    const pilot = createProposalPilot({ llm: makeLlm() });
+    await pilot.runProposalPilot('j-001', 'u-001');
+
+    const writerMock = vi.mocked(createWriterAgent).mock.results[0].value.runWriter;
+    const writerCall = writerMock.mock.calls[0];
+    const payload = writerCall[0].payload as any;
+    expect(payload.userId).toBe('u-001');
+  });
+
   it('returns failed status when job not found', async () => {
     mockPrisma.job.findUnique.mockResolvedValue(null);
     const pilot = createProposalPilot({ llm: makeLlm() });
