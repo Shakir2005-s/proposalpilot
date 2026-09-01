@@ -42,12 +42,12 @@ Capabilities still to come (multi-provider routing, memory, authentication, depl
 | Groq integration | Implemented | Real `groq-sdk` calls (`llama-3.3-70b-versatile` default); no stub |
 | Second LLM provider | Planned | Only Groq is implemented today |
 | Multi-model routing | Planned | Not implemented |
-| Agent tools / skills | Implemented (Research) | Research agent runs an LLM-directed Observe → Decide → Act loop with real web search (DuckDuckGo); generic `createAgent` tool runner is unused by the live agents |
+| Agent tools / skills | Implemented (Research) | Research agent runs an LLM-directed Observe → Decide → Act loop with real web search (DuckDuckGo) |
 | Reusable user memory | Implemented | Persistent key/value preferences (`UserMemory`) retrieved before proposal generation; see [Memory](#memory) |
 | Memory management API | Implemented | `GET/PUT/DELETE /users/:id/memory/:key?` to create/update/read stable preferences |
 | Validation | Implemented | Zod schemas on every agent output; UUID validation on API routes; env validation |
 | Failure handling | Implemented | `FAILED` status, sanitized `errorMessage`, 400/404/500 API mapping |
-| Tests | Implemented | 210 Vitest tests across 9 backend test files (all passing) |
+| Tests | Implemented | 270 Vitest tests across 19 backend test files (all passing); project-wide `src/**` coverage ≥ 70% enforced |
 | Frontend UI | Implemented | Jobs list, job detail + Analyze button, results page |
 | Authentication | Planned | Hardcoded default user ID; no auth layer |
 | Deployment | Planned | No Docker, CI, or hosting configuration |
@@ -290,9 +290,9 @@ backend/
     config/env.ts         environment validation
     routes/               jobs + analysis routers
     controllers/          jobs + analysis controllers
-    services/             jobs service (Prisma); analysis service (legacy, unused by supervisor)
-    agents/               supervisor + research/portfolio/fit-score/writer agents, createAgent helper (unused)
-    llm/                  LLMProvider types, GroqClient, logger, retry helper (unused)
+    services/             jobs service (Prisma)
+    agents/               supervisor + research/portfolio/fit-score/writer agents
+    llm/                  LLMProvider types, GroqClient, logger, retry helper (used by GroqClient)
     composition/          proposalPilot (composition root)
     tools/webSearch.ts    DuckDuckGo Instant Answer wrapper
     workers/              job ingestion worker + mock jobs API
@@ -446,7 +446,7 @@ The frontend currently has no automated tests. There is no lint configured for t
 ### Week 7 planned work
 
 - Second LLM provider (e.g. OpenRouter) behind `LLMProvider` and explicit provider selection/routing (multi-model routing).
-- Agent tools/skills: adopt or remove the unused `createAgent` runner; add reusable tool abstractions.
+- Agent tools/skills: add reusable tool abstractions (the unused generic `createAgent` runner was removed in the P0 hardening phase).
 - Agent memory layer across analysis runs.
 
 ### Finalization
@@ -459,7 +459,6 @@ The frontend currently has no automated tests. There is no lint configured for t
 ## Known Discrepancies
 
 - `Job @@unique([title, clientName])` (schema) is missing from the initial migration; see [Database Architecture](#database-architecture).
-- `backend/src/agents/createAgent.ts`, `backend/src/llm/retry.ts`, and `backend/src/services/analysis.service.ts` exist but are not used by the live pipeline.
 
 ## Contributing
 
