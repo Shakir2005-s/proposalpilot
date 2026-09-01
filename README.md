@@ -16,7 +16,7 @@ Freelancers evaluate job postings against their portfolio and skills before deci
 
 ProposalPilot runs a supervised agent pipeline for a job:
 
-1. **Research Agent** queries the web (DuckDuckGo) for context about the opportunity.
+1. **Research Agent** runs a bounded, LLM-directed loop: it decides whether to search the web (DuckDuckGo) for context about the opportunity, forms each search query itself based on the job and prior results, and stops when it has enough information.
 2. **Portfolio Agent** compares the job against the user's portfolio projects and skills.
 3. The two first stages run **in parallel**; the pipeline joins on both.
 4. **Fit Score Agent** produces a 0–100 score, a recommendation, and strengths/gaps.
@@ -42,11 +42,12 @@ Capabilities still to come (multi-provider routing, memory, authentication, depl
 | Groq integration | Implemented | Real `groq-sdk` calls (`llama-3.3-70b-versatile` default); no stub |
 | Second LLM provider | Planned | Only Groq is implemented today |
 | Multi-model routing | Planned | Not implemented |
-| Agent tools / skills | Partial | Real web search (DuckDuckGo) and portfolio filtering implemented; generic `createAgent` tool runner exists but is unused by the live agents |
-| Memory | Planned | No agent memory layer |
+| Agent tools / skills | Implemented (Research) | Research agent runs an LLM-directed Observe → Decide → Act loop with real web search (DuckDuckGo); generic `createAgent` tool runner is unused by the live agents |
+| Reusable user memory | Implemented | Persistent key/value preferences (`UserMemory`) retrieved before proposal generation; see [Memory](#memory) |
+| Memory management API | Implemented | `GET/PUT/DELETE /users/:id/memory/:key?` to create/update/read stable preferences |
 | Validation | Implemented | Zod schemas on every agent output; UUID validation on API routes; env validation |
 | Failure handling | Implemented | `FAILED` status, sanitized `errorMessage`, 400/404/500 API mapping |
-| Tests | Implemented | 172 Vitest tests across 7 backend test files (all passing) |
+| Tests | Implemented | 210 Vitest tests across 9 backend test files (all passing) |
 | Frontend UI | Implemented | Jobs list, job detail + Analyze button, results page |
 | Authentication | Planned | Hardcoded default user ID; no auth layer |
 | Deployment | Planned | No Docker, CI, or hosting configuration |
@@ -58,7 +59,7 @@ The system has four main parts that are actually present in the repository:
 - **Backend** — Node.js + TypeScript + Express + Prisma (PostgreSQL). Exposes the jobs and analysis API and runs the in-process agent orchestrator.
 - **Frontend** — Next.js (App Router) + React + Tailwind. Lists jobs, triggers analysis, and renders persisted results.
 - **Worker** — CLI job ingestion worker that reads a mock jobs source, validates it, and writes to the database.
-- **Composition Root** — wires the concrete `GroqClient` into the `LLMProvider` dependency used by the supervisor and agents.
+- **Composition Root** — wires the concrete `GroqClient` into the `LLMProvider` dependency and the PostgreSQL `MemoryStore` into the Writer, both used by the supervisor and agents.
 
 ```mermaid
 flowchart TB
@@ -72,6 +73,10 @@ flowchart TB
             Portfolio["Portfolio Agent"]
             Fit["Fit Score Agent (Zod-validated)"]
             Writer["Writer Agent (Zod-validated)"]
+        end
+        subgraph Memory["Memory"]
+            MemoryStore["MemoryStore interface"]
+            PostgresMemory["PostgresMemoryStore"]
         end
         Database[("PostgreSQL via Prisma")]
     end
@@ -90,6 +95,9 @@ flowchart TB
     Research --> Fit
     Portfolio --> Fit
     Fit --> Writer
+    Writer --> MemoryStore
+    MemoryStore --> PostgresMemory
+    PostgresMemory --> Database
     Research --> Search
     Agents -->|"LLMProvider"| Groq
 ```
@@ -134,6 +142,93 @@ Key rules, all implemented in `backend/src/agents/supervisor.ts`:
 - The supervisor is a deterministic orchestrator; all domain reasoning happens inside the agents' LLM calls.
 - Any stage failure marks the `Analysis` as `FAILED` with a sanitized `errorMessage` (no stack traces, secrets, or provider connection details).
 
+### Genuinely agentic Research Agent
+
+Within stage 1, the Research Agent (`backend/src/agents/researchAgent.ts`) is a bounded LLM-directed tool loop rather than a fixed query sequence:
+
+```mermaid
+flowchart TD
+    Start["Initial observation: Job (title, description, clientName)"] --> Decide{"LLM decides next action<br/>(Zod-validated discriminated union)"}
+    Decide -->|"SEARCH_WEB { query, reason }"| Act["Act: call webSearch tool"]
+    Act --> Observe["Observe: append results / failure to working context"]
+    Observe --> Decide
+    Decide -->|"FINISH { reason }"| Synth["Synthesize final { summary, sources[] } from observations"]
+    Synth --> Validate["Validate via ResearchOutputSchema (strict)"]
+    Validate --> Out["Return ResearchOutput (unchanged contract)"]
+    Limit{"iteration >= maxIterations (default 5)?"}
+    Act -.-> Limit
+    Limit -->|"yes, has observations"| Synth
+    Limit -->|"yes, no observations"| Err["throw clear error"]
+```
+
+1. The agent **observes** the Job plus any accumulated web-search results.
+2. It **reasons**: each turn it asks the LLM what to do next and validates the structured decision.
+3. On `SEARCH_WEB` it **acts** by calling the (injectable) `webSearch` tool with an LLM-generated query, then **observes** the result and loops.
+4. On `FINISH` it stops and the LLM synthesizes the final research output.
+5. The loop is **bounded** by `maxIterations` (default 5), a max query length (300 chars), empty-query rejection, invalid-decision rejection, and web-search-failure handling — preventing infinite SEARCH_WEB loops.
+
+This makes the Research agent's internal search planning genuinely agentic (LLM-directed decisions, tool invocation, iteration, and stopping). It does **not** make the whole ProposalPilot workflow an autonomous multi-agent system: the supervisor remains a deterministic orchestrator, and the portfolio/fit-score/writer stages are unchanged single-shot LLM calls.
+
+### Memory
+
+ProposalPilot includes a **reusable persistent memory layer** for stable user preferences and proposal-writing context. This is distinct from the per-analysis workflow rows (`Research`, `FitAssessment`, `Proposal`, matches) that are persisted for history but never re-read as agent input.
+
+**What is stored.** A `UserMemory` row is a key/value preference owned by a user, with `createdAt`/`updatedAt`. A `@@unique([userId, key])` constraint keeps one value per key per user, so preferences are updated in place rather than accumulated. Example:
+
+```text
+User A:
+  tone    = "professional but friendly"
+  length  = "concise"
+  honesty = "do not exaggerate my experience"
+```
+
+Arbitrary previous proposals are **not** auto-stored as memory — only explicitly set stable preferences are retained.
+
+**Dependency direction** (constructor injection from the composition root):
+
+```text
+Writer Agent
+  ├── LLMProvider        (generate proposals)
+  └── MemoryStore        (retrieve user preferences)
+             ↑
+MemoryStore interface (src/memory/types.ts)
+             ↑
+PostgresMemoryStore (src/memory/PostgresMemoryStore.ts)
+             ↑
+PostgreSQL via Prisma (UserMemory table)
+```
+
+The Writer depends only on the `MemoryStore` interface — it contains no Prisma-specific memory logic. The composition root builds `createPostgresMemoryStore()` and injects it into `createProposalPilot({ llm, memory })`, which passes it to `createWriterAgent({ llm, memory })`.
+
+**When memory is retrieved.** Immediately before proposal generation: after Fit Score completes and fit score ≥ 70, the Writer reads `getAllForUser(userId)` and formats the items into the prompt as a `USER PROPOSAL PREFERENCES` block. The prompt instructs the LLM to honor the preferences **unless they conflict with the job requirements or verified portfolio information** — memory never overrides factual evidence.
+
+```mermaid
+flowchart LR
+    Analysis["Analysis(userId)"] --> Retrieve["Retrieve User Memory<br/>(getAllForUser)"]
+    Retrieve --> Format["Format as USER PROPOSAL PREFERENCES"]
+    Format --> Writer["Writer Prompt"]
+    Writer --> LLM["LLM"]
+    LLM --> Proposal["Proposal"]
+```
+
+**Where memory enters the workflow** (deterministic supervisor orchestrates; memory is scoped to the current user):
+
+```text
+Research (parallel) ──┐
+                      ├── Fit Score ── retrieve memory ── Writer ── persist Proposal
+Portfolio (parallel) ─┘
+```
+
+**How memory is managed.** User-facing preference endpoints are exposed:
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/users/:id/memory` | List all memory for a user |
+| `PUT` | `/users/:id/memory/:key` | Create or update a preference `{ "value": "..." }` |
+| `DELETE` | `/users/:id/memory/:key` | Delete a preference |
+
+All endpoints validate the `userId` as a UUID and 404 if the user does not exist. No frontend UI was added; the API is the management surface.
+
 ### Target Workflow / Work in Progress
 
 The current pipeline runs synchronously inside the request, so `RUNNING` is a transient database state that clients normally never observe in the response. A natural follow-up is to make analysis asynchronous (queue + polling), which the UI already partially anticipates (`ResultsContent` renders a `RUNNING` state). This is future work, not yet implemented.
@@ -150,7 +245,7 @@ Agents → LLMProvider ← GroqClient
 
 - `LLMProvider` (`backend/src/llm/types.ts`) is the provider-neutral contract (`generate<T>(prompt)`).
 - `GroqClient` (`backend/src/llm/GroqClient.ts`) implements `LLMProvider` using the official `groq-sdk`. It makes real API calls (`chat.completions.create`), defaults to `llama-3.3-70b-versatile`, uses a 30s timeout and `maxRetries: 0`, and wraps provider errors without leaking the response.
-- The composition root (`backend/src/composition/proposalPilot.ts`) builds `createGroqClientFromEnv()` and passes it into `createProposalPilot({ llm })`.
+- The composition root (`backend/src/composition/proposalPilot.ts`) builds `createGroqClientFromEnv()` and `createPostgresMemoryStore()`, passes both into `createProposalPilot({ llm, memory })`.
 - Agents receive the provider via constructor (`createResearchAgent({ llm })`, etc.) and never import `GroqClient` directly. Tests assert this (see `writerAgent.test.ts`).
 
 Groq is the only provider implementation. There is no second LLM provider and no routing logic.
@@ -168,8 +263,11 @@ All entities are defined in `backend/prisma/schema.prisma` (PostgreSQL):
 - **AnalysisPortfolioMatch** — join table from `Analysis` to `PortfolioProject`, with a `relevanceReason`.
 - **FitAssessment** — one-to-one with `Analysis`; numeric score, recommendation, and JSON lists of strengths and gaps.
 - **Proposal** — one-to-one with `Analysis`; the generated proposal text.
+- **UserMemory** — reusable key/value preferences owned by a user (`userId` FK), with a `@@unique([userId, key])` constraint so each preference updates in place. This is the AI memory store (distinct from per-analysis persistence).
 
-Two migrations exist: the initial schema and `add_analysis_error_message` (adds `Analysis.errorMessage`).
+Three migrations exist: the initial schema, `add_analysis_error_message` (adds `Analysis.errorMessage`), and `add_user_memory` (adds the `UserMemory` table).
+
+**Persistence vs. AI memory.** The `Analysis`/`Research`/`FitAssessment`/`Proposal`/`AnalysisPortfolioMatch` rows are workflow persistence: they record the outcome of a single run and are never re-read as agent context. `UserMemory` is the only store that is intentionally **retrieved and injected** into an LLM stage (the Writer) on later runs — that is what makes it reusable agent memory rather than history.
 
 ### Known discrepancies
 
@@ -287,6 +385,9 @@ Implemented endpoints (backend on `PORT`, default `3000`):
 | `GET` | `/jobs/:id` | Fetch a job by UUID; `400` invalid id, `404` missing |
 | `GET` | `/jobs/:id/analysis` | Latest analysis for a job (research + fitAssessment + proposal + portfolio matches); `404` if none |
 | `POST` | `/jobs/:id/analyze` | Run the analysis pipeline; rate-limited (default 10/min) |
+| `GET` | `/users/:id/memory` | List all memory/preferences for a user; `400` invalid, `404` missing user |
+| `PUT` | `/users/:id/memory/:key` | Create or update a preference (`{ "value": "..." }`); `400` invalid, `404` missing user |
+| `DELETE` | `/users/:id/memory/:key` | Delete a preference; `404` missing user or memory |
 
 ### Analysis request
 
@@ -321,12 +422,16 @@ Frontend scripts (from `frontend/package.json`):
 
 - `npm run dev`, `npm run build`, `npm start`, `npm run lint`
 
-Test coverage (verified 2026-08-28, `npm test`): **7 test files, 172 tests, all passing**.
+Test coverage (verified 2026-08-31, `npm test`): **9 test files, 210 tests, all passing**.
 
-- `supervisor.test.ts` — orchestration; parallel research+portfolio; ordering; persistence; failure handling; portfolio ownership validation; error sanitization.
-- `researchAgent.test.ts`, `portfolioAgent.test.ts`, `fitScoreAgent.test.ts`, `writerAgent.test.ts` — agent behavior, Zod validation, provider independence.
+- `supervisor.test.ts` — orchestration; parallel research+portfolio; ordering; persistence; failure handling; portfolio ownership validation; error sanitization; user-scoped memory passed to the Writer.
+- `researchAgent.test.ts` — the agentic Observe/Reason/Act loop: FINISH-immediate, LLM-directed SEARCH_WEB, search→FINISH, multiple searches, max-iteration bound, invalid decisions, web-search failure, query validation, and output-contract compatibility. `portfolioAgent.test.ts`, `fitScoreAgent.test.ts`, `writerAgent.test.ts` — agent behavior, Zod validation, provider independence, and Writer memory injection.
+- `memory.test.ts` — Postgres memory store CRUD, upsert semantics, user isolation, and prompt formatting.
+- `memory.controller.test.ts` — user preference API behavior (get/upsert/delete, validation, 404s).
 - `analysis.controller.test.ts` — API behavior for the analyze endpoint (status codes, error mapping).
 - `groqClient.test.ts` — provider behavior, model config, API/network/timeout failures, key handling.
+
+The memory module and Writer both hit 100% statement/line/function coverage in `src/memory/**` and `src/agents/writerAgent.ts`.
 
 The frontend currently has no automated tests. There is no lint configured for the backend.
 

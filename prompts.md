@@ -8,7 +8,7 @@ Status conventions used below:
 - **Partial / Scaffolded** — structure exists but the full behavior does not.
 - **Superseded** — was implemented as described at the time, later replaced by a newer design.
 
-> Verification note: on 2026-08-28 a documentation audit ran `npm test` (7 test files, 172 tests passing), `npx tsc -p . --noEmit` in `backend`, and `npx tsc --noEmit` in `frontend`. Those results are referenced in the entries below as *audit-verified*.
+> Verification note: on 2026-08-28 a documentation audit ran `npm test` (7 test files, 172 tests passing), `npx tsc -p . --noEmit` in `backend`, and `npx tsc --noEmit` in `frontend`. Those results are referenced in the entries below as *audit-verified*. The research agent refactor in Phase 4 raised the count to 182 tests; the user-memory work in Phase 5 raised it to 210 tests across 9 files.
 
 ---
 
@@ -419,3 +419,69 @@ Audit the repository against the current README and prompts, then update documen
 **Verification**
 
 - `git diff --check` clean; `npm test` (172/172) and both `tsc --noEmit` runs pass.
+---
+
+## Phase 4 — Genuinely agentic Research Agent (2026-08-31)
+
+**Prompt / Objective**
+
+Convert the Research Agent from a deterministic, fixed-query stage into a genuinely agentic, tool-using agent with a bounded LLM-directed loop. The LLM must decide what information it needs, whether web search is needed, what to search for, whether the gathered information is sufficient, and when to stop. The change must stay bounded (no infinite loops), preserve the existing supervisor's deterministic orchestration and the parallel Research + Portfolio execution, keep the `LLMProvider` abstraction (no direct `GroqClient` dependency inside the agent), and keep the Research output contract (`{ summary, sources[] }`) compatible with downstream stages.
+
+**Outcome**
+
+- Replaced the deterministic `buildSearchQueries` + hardcoded `for` loop in `backend/src/agents/researchAgent.ts` with a bounded **Observe → Reason → Decide → Act** loop:
+  1. The agent starts from the Job (title, description, clientName) as its initial observation and goal.
+  2. Each iteration it asks the LLM for a **structured decision** validated by a Zod discriminated union (`ResearchActionSchema`): either `{ action: "SEARCH_WEB", query, reason }` or `{ action: "FINISH", reason }`.
+  3. On `SEARCH_WEB`, the agent validates the query (non-empty, ≤ 300 chars via the schema), calls the existing `webSearch` tool, records the results (or the failure message) as an observation, and returns to the decision loop.
+  4. On `FINISH`, the loop stops and the gathered observations are handed to the LLM, which synthesizes the final `{ summary, sources[] }` validated against the unchanged `ResearchOutputSchema`.
+- Bounded execution: `maxIterations` defaults to 5 (`DEFAULT_MAX_ITERATIONS`), injectable at factory time and surfaced to the LLM in the decision prompt. If the limit is reached, the agent synthesizes from whatever observations it gathered; if the limit is reached with zero observations it fails with a clear error. Web-search failures are recorded as observations and the loop continues rather than aborting immediately.
+- The final output contract is unchanged, so the supervisor, persistence, and fit-score/writer stages are untouched. The deterministic supervisor still orchestrates sequencing; only the Research agent's internal search decisioning became LLM-directed.
+- `backend/tests/researchAgent.test.ts` rewritten and expanded. Coverage for `researchAgent.ts` is now 100% statements/lines/functions.
+
+**Files (source of truth in `backend/`)**
+
+- `backend/src/agents/researchAgent.ts` — the agentic loop implementation.
+- `backend/tests/researchAgent.test.ts` — rewritten suite: FINISH-immediately, SEARCH_WEB, search→FINISH, multiple searches, max-iteration limit, invalid decisions, web-search failure, query validation, and the unchanged output contract.
+
+**Verification**
+
+- `npm run build` (tsc -p .) clean. `npm test` → **7 files / 182 tests passing** (up from 172). `npx prisma validate` → schema valid. `git diff --check` clean.
+- `npx vitest run --coverage --coverage.include='src/agents/researchAgent.ts'` → 100% statements / 100% lines / 100% functions, 92.3% branches for `researchAgent.ts`.
+- The supervisor still runs Research and Portfolio in parallel and Fit Score waits on both (unchanged `Promise.allSettled` logic; existing `supervisor.test.ts` continues to pass untouched).
+
+**Honest scope note**
+
+This makes the **Research agent's internal search planning** agentic (LLM-directed decisions, tool invocation, iteration, stopping). It does **not** make the entire ProposalPilot workflow an autonomous multi-agent system: the supervisor remains a deterministic orchestrator and the portfolio/fit-score/writer stages are unchanged single-shot LLM calls. No agent memory layer was added (out of scope, still deferred).
+
+## Phase 5 — Reusable user memory for the Writer (2026-08-31)
+
+**Prompt / Objective**
+
+Add a meaningful persistent memory layer: a PostgreSQL-backed store of user preferences/context that is retrieved and injected into the Writer's prompt before proposal generation. The memory must actually shape the proposal (not just be stored), the `LLMProvider` abstraction and composition-root wiring must be preserved (no second LLM provider), the Writer must depend on a `MemoryStore` interface rather than Prisma directly, the deterministic supervisor + parallel Research/Portfolio must stay intact, and the Task-1 agentic Research loop must not regress.
+
+**Outcome**
+
+- Added a `UserMemory` Prisma model: `id`, `userId` (FK to `User`), `key`, `value`, `createdAt`, `updatedAt`, with `@@unique([userId, key])` so each preference updates in place. Migration `20260831000000_add_user_memory` creates the table + unique index + FK (created manually because no local DB is reachable — `prisma validate` / `prisma generate` succeed; `migrate deploy` was not run).
+- New memory abstraction in `backend/src/memory/`: `types.ts` (the `MemoryStore` interface + `MemoryUpsert`), `PostgresMemoryStore.ts` (`createPostgresMemoryStore`) with scoped queries and an upsert on `userId_key`, and `formatMemory.ts` (`formatMemoryForPrompt`) that renders a `USER PROPOSAL PREFERENCES` block or an empty string.
+- Writer integration: `createWriterAgent({ llm, memory? })`; `WriterInput` now carries `userId`. Immediately before the LLM call the Writer retrieves `getAllForUser(payload.userId)` and injects the formatted preferences into the prompt, with a safe default (`No saved user preferences.`) when memory is absent/empty. The instructions tell the LLM to honor the preferences unless they conflict with job requirements or verified portfolio information. `memory` is optional so existing tests/tests without a store still pass.
+- Wiring through the deterministic supervisor: `createProposalPilot({ llm, memory? })` passes `memory` to the Writer and forwards `userId` in the writer payload. The composition root builds `createPostgresMemoryStore()` and injects it — preserving the `Agents → LLMProvider ← GroqClient` shape.
+- Preference management API on `/users/:id`: `GET /memory`, `PUT /memory/:key` (`{ value }`, 1–2000 chars), `DELETE /memory/:key`; controller/service validate the `userId` UUID and 404 when the user is missing. No frontend UI added.
+- Tests: `backend/tests/memory.test.ts` (store CRUD, upsert semantics, user isolation, prompt formatting), `backend/tests/memory.controller.test.ts` (API validation/404s), Writer memory-injection tests in `writerAgent.test.ts`, and a supervisor e2e assertion that `userId` reaches the Writer's payload (proving user-scoped memory retrieval).
+
+**Files (source of truth in `backend/`)**
+
+- `backend/prisma/schema.prisma` + `backend/prisma/migrations/20260831000000_add_user_memory/migration.sql` — `UserMemory` model and manual migration.
+- `backend/src/memory/{types.ts,PostgresMemoryStore.ts,formatMemory.ts,index.ts}` — memory abstraction and Postgres implementation.
+- `backend/src/agents/writerAgent.ts`, `backend/src/agents/supervisor.ts`, `backend/src/composition/proposalPilot.ts` — Writer retrieval + prompt injection, supervisor wiring, composition root.
+- `backend/src/{services/memory.service.ts,controllers/memory.controller.ts,routes/users.ts,app.ts}` — preference API.
+- `backend/tests/{memory.test.ts,memory.controller.test.ts,writerAgent.test.ts,supervisor.test.ts}` — new + updated tests.
+
+**Verification**
+
+- `npm run build` (tsc -p .) clean. `npm test` → **9 files / 210 tests passing** (up from 182). `npx prisma validate` → schema valid. `git diff --check` clean.
+- `npx vitest run --coverage --coverage.include='src/memory/**'` → 100% statements / branches / functions / lines. `src/agents/writerAgent.ts` → 100% statements / lines / functions, 96.87% branches. `src/controllers/memory.controller.ts` → 79.48% statements.
+- The Task-1 agentic Research loop and the supervisor's parallel Research + Portfolio execution are unchanged; their existing tests continue to pass untouched.
+
+**Honest scope note**
+
+Memory is structured key/value preferences (explicitly set by the user), not vector/RAG retrieval. It intentionally does not auto-ingest past proposals — only stable, explicitly managed preferences are stored and later injected, and the Writer is told to defer to job/portfolio evidence when the two conflict. Arbitrary previous outputs are not treated as memory.
