@@ -18,7 +18,7 @@ vi.mock('groq-sdk', () => {
 import { GroqClient, createGroqClientFromEnv } from '../src/llm/GroqClient';
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   delete process.env.GROQ_API_KEY;
   delete process.env.GROQ_MODEL;
 });
@@ -37,6 +37,12 @@ function mockSuccessResponse(content: string) {
       },
     ],
   };
+}
+
+function statusError(status: number, message: string) {
+  const err = new Error(message);
+  (err as Error & { status?: number }).status = status;
+  return err;
 }
 
 describe('GroqClient', () => {
@@ -133,22 +139,26 @@ describe('GroqClient', () => {
   });
 
   describe('network/timeout failure', () => {
-    it('wraps connection errors', async () => {
+    it('retries transient connection errors then wraps the final failure', async () => {
       const connError = new Error('fetch failed');
       connError.cause = new Error('ECONNREFUSED');
-      mockCreate.mockRejectedValueOnce(connError);
+      // Persistent rejection so every retry attempt fails consistently.
+      mockCreate.mockRejectedValue(connError);
 
-      const client = new GroqClient('test-key');
+      const client = new GroqClient('test-key', undefined, { retryDelayMs: 0 });
 
       await expect(client.generate('prompt')).rejects.toThrow('Provider error: fetch failed');
+      // 1 initial attempt + configured retries (2) = 3 calls
+      expect(mockCreate).toHaveBeenCalledTimes(3);
     });
 
-    it('wraps timeout errors', async () => {
-      mockCreate.mockRejectedValueOnce(new Error('Request timed out after 30000ms'));
+    it('retries timeout errors then wraps the final failure', async () => {
+      mockCreate.mockRejectedValue(new Error('Request timed out after 30000ms'));
 
-      const client = new GroqClient('test-key');
+      const client = new GroqClient('test-key', undefined, { retryDelayMs: 0 });
 
       await expect(client.generate('prompt')).rejects.toThrow('Provider error: Request timed out');
+      expect(mockCreate).toHaveBeenCalledTimes(3);
     });
   });
 
@@ -227,6 +237,86 @@ describe('GroqClient', () => {
       const client = new GroqClient('test-key');
 
       await expect(client.generate('prompt')).rejects.toThrow('Provider error: Unknown error');
+    });
+  });
+
+  describe('retry behavior', () => {
+    it('first attempt succeeds → no retry', async () => {
+      mockCreate.mockResolvedValueOnce(mockSuccessResponse('ok'));
+
+      const client = new GroqClient('test-key');
+      const result = await client.generate('prompt');
+
+      expect(result.output).toBe('ok');
+      expect(mockCreate).toHaveBeenCalledTimes(1);
+    });
+
+    it('transient failure then success → retries and succeeds', async () => {
+      mockCreate
+        .mockRejectedValueOnce(statusError(503, 'Service Unavailable'))
+        .mockRejectedValueOnce(statusError(429, 'Too Many Requests'))
+        .mockResolvedValueOnce(mockSuccessResponse('recovered'));
+
+      const client = new GroqClient('test-key', undefined, { retryDelayMs: 0 });
+      const result = await client.generate('prompt');
+
+      expect(result.output).toBe('recovered');
+      expect(mockCreate).toHaveBeenCalledTimes(3);
+    });
+
+    it('multiple transient failures → eventually succeeds', async () => {
+      mockCreate
+        .mockRejectedValueOnce(statusError(500, 'boom'))
+        .mockRejectedValueOnce(statusError(502, 'bad gateway'))
+        .mockRejectedValueOnce(statusError(504, 'timeout'))
+        .mockResolvedValueOnce(mockSuccessResponse('finally'));
+
+      // 3 failures then success requires 4 attempts → retries: 3
+      const client = new GroqClient('test-key', undefined, { retryDelayMs: 0, retries: 3 });
+      const result = await client.generate('prompt');
+
+      expect(result.output).toBe('finally');
+      expect(mockCreate).toHaveBeenCalledTimes(4);
+    });
+
+    it('retry limit reached → final failure returned', async () => {
+      mockCreate.mockRejectedValue(statusError(500, 'persistent 5xx'));
+
+      const client = new GroqClient('test-key', undefined, { retryDelayMs: 0 });
+      await expect(client.generate('prompt')).rejects.toThrow('Provider error: persistent 5xx');
+      expect(mockCreate).toHaveBeenCalledTimes(3);
+    });
+
+    it('non-retryable error (bad request) → no retry', async () => {
+      mockCreate.mockRejectedValueOnce(statusError(400, 'Bad Request'));
+
+      const client = new GroqClient('test-key', undefined, { retryDelayMs: 0 });
+      await expect(client.generate('prompt')).rejects.toThrow('Provider error: Bad Request');
+      expect(mockCreate).toHaveBeenCalledTimes(1);
+    });
+
+    it('non-retryable auth error → no retry and secret not exposed', async () => {
+      const secretKey = 'gsk_super-secret-value';
+      mockCreate.mockRejectedValueOnce(statusError(401, 'Invalid API key'));
+
+      const client = new GroqClient(secretKey, undefined, { retryDelayMs: 0 });
+      let caught: unknown;
+      try {
+        await client.generate('prompt');
+        expect.fail('Should have thrown');
+      } catch (err) {
+        caught = err;
+      }
+      expect((caught as Error).message).not.toContain(secretKey);
+      expect(mockCreate).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not retry when the provider returns no content', async () => {
+      mockCreate.mockResolvedValueOnce({ choices: [] });
+
+      const client = new GroqClient('test-key', undefined, { retryDelayMs: 0 });
+      await expect(client.generate('prompt')).rejects.toThrow('Provider returned no generated content');
+      expect(mockCreate).toHaveBeenCalledTimes(1);
     });
   });
 });
