@@ -52,3 +52,64 @@ export async function getAnalysis(jobId: string): Promise<Analysis> {
   const res = await fetch(`${BASE}/jobs/${encodeURIComponent(jobId)}/analysis`, { cache: 'no-store' });
   return handleResponse<Analysis>(res);
 }
+
+// Profile data helpers for the actual Skill and PortfolioProject tables.
+export async function getUserSkills(userId?: string) {
+  const resolved = userId ?? getDefaultUserId();
+  const res = await fetch(`${BASE}/profile/${encodeURIComponent(resolved)}/skills`, { cache: 'no-store' });
+  return handleResponse<{ id: string; userId: string; name: string }[]>(res);
+}
+
+export async function createUserSkill(name: string, userId?: string) {
+  const resolved = userId ?? getDefaultUserId();
+  const res = await fetch(`${BASE}/profile/${encodeURIComponent(resolved)}/skills`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+  return handleResponse<{ id: string; userId: string; name: string }>(res);
+}
+
+export async function deleteUserSkill(skillId: string, userId?: string) {
+  const resolved = userId ?? getDefaultUserId();
+  const res = await fetch(`${BASE}/profile/${encodeURIComponent(resolved)}/skills/${encodeURIComponent(skillId)}`, {
+    method: 'DELETE',
+  });
+  if (res.status === 204) return true;
+  return handleResponse<boolean>(res);
+}
+
+export async function getUserPortfolioProjects(userId?: string) {
+  const resolved = userId ?? getDefaultUserId();
+  const res = await fetch(`${BASE}/profile/${encodeURIComponent(resolved)}/portfolio-projects`, { cache: 'no-store' });
+  return handleResponse<{ id: string; userId: string; title: string; description: string; url: string }[]>(res);
+}
+
+export async function createUserPortfolioProject(project: { title: string; description?: string; url?: string }, userId?: string) {
+  const resolved = userId ?? getDefaultUserId();
+  const res = await fetch(`${BASE}/profile/${encodeURIComponent(resolved)}/portfolio-projects`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(project),
+  });
+  return handleResponse<{ id: string; userId: string; title: string; description: string; url: string }>(res);
+}
+
+export async function updateUserPortfolioProject(projectId: string, project: { title?: string; description?: string; url?: string }, userId?: string) {
+  const resolved = userId ?? getDefaultUserId();
+  const res = await fetch(`${BASE}/profile/${encodeURIComponent(resolved)}/portfolio-projects/${encodeURIComponent(projectId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(project),
+  });
+  return handleResponse<{ id: string; userId: string; title: string; description: string; url: string }>(res);
+}
+
+export async function deleteUserPortfolioProject(projectId: string, userId?: string) {
+  const resolved = userId ?? getDefaultUserId();
+  const res = await fetch(`${BASE}/profile/${encodeURIComponent(resolved)}/portfolio-projects/${encodeURIComponent(projectId)}`, {
+    method: 'DELETE',
+  });
+  if (res.status === 204) return true;
+  return handleResponse<boolean>(res);
+}
