@@ -1,5 +1,6 @@
 import { getJob, getAnalysis } from "@/lib/api";
 import ResultsContent from "@/components/ResultsContent";
+import Protected from "@/components/Protected";
 
 type Props = {
   params: Promise<{
@@ -24,11 +25,13 @@ export default async function ResultsPage({ params }: Props) {
   }
 
   return (
-    <ResultsContent
-      jobId={id}
-      initialJob={job}
-      initialAnalysis={analysis}
-      initialError={error}
-    />
+    <Protected>
+      <ResultsContent
+        jobId={id}
+        initialJob={job}
+        initialAnalysis={analysis}
+        initialError={error}
+      />
+    </Protected>
   );
 }

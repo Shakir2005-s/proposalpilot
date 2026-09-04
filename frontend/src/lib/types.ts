@@ -7,6 +7,18 @@ export type Job = {
   createdAt: string;
 };
 
+export type User = {
+  id: string;
+  name: string;
+  email: string;
+  role: 'USER' | 'ADMIN';
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type LoginResponse = User;
+export type RegisterResponse = User;
+
 export type PortfolioProject = {
   id: string;
   userId: string;
