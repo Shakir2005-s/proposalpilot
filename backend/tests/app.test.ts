@@ -172,6 +172,32 @@ describe('GET /jobs/:id/analysis', () => {
     expect(status).toBe(404);
     expect(body).toEqual({ error: 'No analysis found for this job' });
   });
+
+  it('returns all provider proposals for the analysis (Groq + Gemini)', async () => {
+    mockPrisma.job.findUnique.mockResolvedValue({
+      id: UUID, title: 'Dev', description: 'd', clientName: 'Co', source: 'mock',
+    } as any);
+    mockPrisma.analysis.findFirst.mockResolvedValue({
+      id: 'a-1',
+      userId: UUID_B,
+      status: 'COMPLETED',
+      research: null,
+      fitAssessment: null,
+      proposal: null,
+      analysisMatches: [],
+      proposals: [
+        { id: 'p-1', provider: 'groq', model: 'llama-3.3-70b-versatile', status: 'COMPLETED', content: 'Groq proposal' },
+        { id: 'p-2', provider: 'gemini', model: 'gemini-2.5-flash', status: 'COMPLETED', content: 'Gemini proposal' },
+      ],
+    } as any);
+    const { status, body } = await request(`/jobs/${UUID}/analysis`);
+    expect(status).toBe(200);
+    expect((body as any).proposals).toHaveLength(2);
+    const providers = ((body as any).proposals as { provider: string }[]).map((p) => p.provider);
+    expect(providers).toEqual(['groq', 'gemini']);
+    // The legacy single `proposal` field is derived from the leading proposal.
+    expect((body as any).proposal?.provider).toBe('groq');
+  });
 });
 
 describe('POST /jobs/:id/analyze', () => {

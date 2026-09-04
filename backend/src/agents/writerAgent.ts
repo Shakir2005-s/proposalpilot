@@ -36,6 +36,10 @@ export type WriterInput = {
   research: WriterResearchInput;
   portfolio: WriterPortfolioInput;
   fitScore: WriterFitScoreInput;
+  // Shared pre-formatted memory context. Built ONCE by the supervisor after
+  // Fit Score and passed to every provider so they are evaluated against the
+  // exact same user preferences. Falls back to loading memory when absent.
+  userMemory?: string;
 };
 
 export type WriterOutput = {
@@ -182,12 +186,12 @@ export function createWriterAgent({ llm, memory }: { llm: LLMProvider; memory?: 
 
     logger.info('[Agent:writerAgent] started', { jobId: input.jobId });
 
-    // Retrieve the user's saved memory and inject it as prompt context so it
-    // can influence proposal generation. If no memory store is wired, or the
-    // user has no memory, an empty/default context is used safely.
-    let memoryContext = '';
+    // Use the shared pre-formatted memory context when provided (ensuring all
+    // providers receive identical preferences). Otherwise fall back to loading
+    // the user's memory from the store.
+    let memoryContext = input.payload?.userMemory ?? '';
     const userId = input.payload?.userId;
-    if (memory && userId) {
+    if (!memoryContext && memory && userId) {
       const items = await memory.getAllForUser(userId);
       memoryContext = formatMemoryForPrompt(items);
       logger.info('[Agent:writerAgent] memory loaded', {

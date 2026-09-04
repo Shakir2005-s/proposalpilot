@@ -357,6 +357,92 @@ describe('authorization', () => {
   });
 });
 
+describe('GET /jobs/:id/analysis returns persisted proposals', () => {
+  it('returns both provider proposals for the authenticated user', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue(TEST_USER as any);
+    const loginRes = await request('/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'test@example.com', password: 'securePass1!' }),
+    });
+    const authCookie = extractCookie(loginRes.setCookies, 'auth_token');
+    expect(authCookie).toBeDefined();
+
+    mockPrisma.job.findUnique.mockResolvedValue({
+      id: '550e8400-e29b-41d4-a716-446655440000',
+      title: 'Dev', description: 'd', clientName: 'Co', source: 'mock',
+    } as any);
+    mockPrisma.analysis.findFirst.mockResolvedValue({
+      id: 'analysis-1',
+      userId: TEST_USER.id,
+      jobId: '550e8400-e29b-41d4-a716-446655440000',
+      status: 'COMPLETED',
+      errorMessage: null,
+      research: null,
+      fitAssessment: null,
+      analysisMatches: [],
+      proposals: [
+        { id: 'p-groq', provider: 'groq', model: 'groq-model', content: 'Groq proposal body', createdAt: new Date().toISOString() },
+        { id: 'p-gemini', provider: 'gemini', model: 'gemini-model', content: 'Gemini proposal body', createdAt: new Date().toISOString() },
+      ],
+    } as any);
+
+    const { status, body } = await request('/jobs/550e8400-e29b-41d4-a716-446655440000/analysis', {
+      headers: { Cookie: authCookie! },
+    });
+    expect(status).toBe(200);
+    expect((body as any).proposals).toHaveLength(2);
+    const providers = ((body as any).proposals as { provider: string }[]).map((p) => p.provider);
+    expect(providers).toContain('groq');
+    expect(providers).toContain('gemini');
+    // The legacy single `proposal` field is derived from the leading proposal.
+    expect((body as any).proposal?.provider).toBe('groq');
+    expect(mockPrisma.analysis.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { jobId: '550e8400-e29b-41d4-a716-446655440000', userId: TEST_USER.id },
+      }),
+    );
+  });
+
+  it('excludes another user analysis via ownership filter', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue(TEST_ADMIN as any);
+    const loginRes = await request('/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@example.com', password: 'securePass1!' }),
+    });
+    const authCookie = extractCookie(loginRes.setCookies, 'auth_token');
+    expect(authCookie).toBeDefined();
+
+    mockPrisma.job.findUnique.mockResolvedValue({
+      id: '550e8400-e29b-41d4-a716-446655440000',
+      title: 'Dev', description: 'd', clientName: 'Co', source: 'mock',
+    } as any);
+    // No analysis row belongs to the requesting user -> 404.
+    mockPrisma.analysis.findFirst.mockResolvedValue(null as any);
+
+    const { status } = await request('/jobs/550e8400-e29b-41d4-a716-446655440000/analysis', {
+      headers: { Cookie: authCookie! },
+    });
+    expect(status).toBe(404);
+    expect(mockPrisma.analysis.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { jobId: '550e8400-e29b-41d4-a716-446655440000', userId: TEST_ADMIN.id },
+      }),
+    );
+  });
+
+  it('rejects unauthenticated access to another user analysis', async () => {
+    mockPrisma.job.findUnique.mockResolvedValue({
+      id: '550e8400-e29b-41d4-a716-446655440000',
+      title: 'Dev', description: 'd', clientName: 'Co', source: 'mock',
+    } as any);
+    const { status } = await request('/jobs/550e8400-e29b-41d4-a716-446655440000/analysis');
+    expect(status).toBe(401);
+    expect(mockPrisma.analysis.findFirst).not.toHaveBeenCalled();
+  });
+});
+
 describe('ownership', () => {
   it('User A cannot access User B memory', async () => {
     const userA = { ...TEST_USER };

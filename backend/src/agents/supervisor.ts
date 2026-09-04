@@ -6,6 +6,7 @@ import { createResearchAgent } from './researchAgent';
 import { createPortfolioAgent } from './portfolioAgent';
 import { createFitScoreAgent, type FitScoreOutput } from './fitScoreAgent';
 import { createWriterAgent } from './writerAgent';
+import { formatMemoryForPrompt } from '../memory/formatMemory';
 
 const logger = createConsoleLogger('[Supervisor]');
 
@@ -41,7 +42,7 @@ export function createProposalPilot({ llm, secondaryLlm, memory }: { llm: LLMPro
       {
         provider: llm.getProviderName ? llm.getProviderName() : 'groq',
         model: llm.getModelName ? llm.getModelName() : 'default',
-        runner: createWriterAgent({ llm, memory }),
+        llm,
       },
     ];
 
@@ -49,46 +50,68 @@ export function createProposalPilot({ llm, secondaryLlm, memory }: { llm: LLMPro
       providers.push({
         provider: secondaryLlm.getProviderName ? secondaryLlm.getProviderName() : 'gemini',
         model: secondaryLlm.getModelName ? secondaryLlm.getModelName() : 'default',
-        runner: createWriterAgent({ llm: secondaryLlm, memory }),
+        llm: secondaryLlm,
       });
     }
 
+    // Build ONE shared writer context after the Fit Score stage. Both providers
+    // receive the exact same job, research, portfolio, fit score and user
+    // memory so they are evaluated against identical input.
+    let userMemory = '';
+    if (memory) {
+      const items = await memory.getAllForUser(input.userId);
+      userMemory = formatMemoryForPrompt(items);
+    }
+
+    const writerContext = {
+      userId: input.userId,
+      job: input.job,
+      research: input.research,
+      portfolio: input.portfolio,
+      fitScore: input.fitScore,
+      userMemory,
+    };
+
+    // Run each provider independently and in parallel. A failure in one does
+    // not cancel the other.
     const results = await Promise.allSettled(
-      providers.map(async ({ runner, provider, model }) => {
-        const writerAgentResult = await runner.runWriter({
+      providers.map(async ({ provider, model, llm: providerLlm }) => {
+        const writerAgentResult = await createWriterAgent({ llm: providerLlm }).runWriter({
           jobId: input.job.id,
-          payload: {
-            userId: input.userId,
-            job: input.job,
-            research: input.research,
-            portfolio: input.portfolio,
-            fitScore: input.fitScore,
-          },
+          payload: writerContext,
         });
 
         return {
-          provider: providers.length > 1 ? provider : undefined,
-          model: providers.length > 1 ? model : undefined,
+          provider,
+          model,
           content: writerAgentResult.data.proposalText,
         };
       }),
     );
 
-    const successful = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
-    if (successful.length === 0) {
-      const failure = results.find((result) => result.status === 'rejected');
-      throw failure && failure.status === 'rejected' ? failure.reason : new Error('Proposal generation failed');
-    }
-
-    for (const proposal of successful) {
+    // Persist EVERY provider outcome as its own Proposal row. Failed providers
+    // are represented with status FAILED rather than being discarded.
+    for (let i = 0; i < results.length; i++) {
+      const result = results[i];
+      const { provider, model } = providers[i];
+      const fulfilled = result.status === 'fulfilled';
       await prisma.proposal.create({
         data: {
           analysisId,
-          content: proposal.content,
-          ...(proposal.provider ? { provider: proposal.provider } : {}),
-          ...(proposal.model ? { model: proposal.model } : {}),
+          provider,
+          model,
+          status: fulfilled ? 'COMPLETED' : 'FAILED',
+          content: fulfilled ? result.value.content : '',
+          ...(fulfilled ? {} : { errorMessage: safeErrorMessage(result.reason) }),
         },
       });
+    }
+
+    // Only when EVERY provider fails should the overall analysis be considered
+    // failed. A single failed provider must not invalidate a successful one.
+    const successful = results.filter((result) => result.status === 'fulfilled');
+    if (successful.length === 0) {
+      throw new Error('Proposal generation failed');
     }
   }
 

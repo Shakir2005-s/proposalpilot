@@ -134,7 +134,13 @@ describe('Supervisor workflow', () => {
     });
 
     expect(mockPrisma.proposal.create).toHaveBeenCalledWith({
-      data: { analysisId: 'a-001', content: 'Dear hiring manager...' },
+      data: expect.objectContaining({
+        analysisId: 'a-001',
+        provider: 'groq',
+        model: 'default',
+        status: 'COMPLETED',
+        content: 'Dear hiring manager...',
+      }),
     });
 
     expect(mockPrisma.analysis.update).toHaveBeenLastCalledWith({
@@ -375,7 +381,11 @@ describe('Failure handling', () => {
 
     expect(result.status).toBe('failed');
     expect(result.errorMessage).toBe('Proposal generation failed');
-    expect(mockPrisma.proposal.create).not.toHaveBeenCalled();
+    // The failed provider's outcome is persisted as a FAILED Proposal record.
+    expect(mockPrisma.proposal.create).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.proposal.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ status: 'FAILED', provider: 'groq', model: 'default' }),
+    });
     expect(mockPrisma.research.create).toHaveBeenCalledTimes(1);
     expect(mockPrisma.fitAssessment.create).toHaveBeenCalledTimes(1);
 
