@@ -389,7 +389,7 @@ Complete the user flow: analyze a job and render the persisted research, fit ass
 
 **Outcome**
 
-- Added the results experience: `AnalyzeButton` posts to `POST /jobs/:id/analyze` with `NEXT_PUBLIC_DEFAULT_USER_ID` and routes to results on completion; `ResultsContent` renders `RUNNING` / `FAILED` / `COMPLETED` states plus `FitScoreCard`, `PortfolioMatchesSection`, `ResearchSection`, and `ProposalSection` (with copy-to-clipboard).
+- Added the results experience: `AnalyzeButton` posts to `POST /jobs/:id/analyze` (identity now comes from the authenticated session cookie, not a `NEXT_PUBLIC_DEFAULT_USER_ID`, which was removed) and routes to results on completion; `ResultsContent` renders `RUNNING` / `FAILED` / `COMPLETED` states plus `FitScoreCard`, `PortfolioMatchesSection`, `ResearchSection`, and `ProposalSection` (with copy-to-clipboard).
 
 **Files/Areas Affected**
 

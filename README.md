@@ -49,7 +49,7 @@ Capabilities still to come (multi-provider routing, memory, authentication, depl
 | Failure handling | Implemented | `FAILED` status, sanitized `errorMessage`, 400/404/500 API mapping |
 | Tests | Implemented | 270 Vitest tests across 19 backend test files (all passing); project-wide `src/**` coverage ≥ 70% enforced |
 | Frontend UI | Implemented | Jobs list, job detail + Analyze button, results page |
-| Authentication | Planned | Hardcoded default user ID; no auth layer |
+| Authentication | Implemented | JWT auth with HTTP-only cookie, roles (USER/ADMIN), ownership checks. See [Authentication](#authentication) |
 | Deployment | Planned | No Docker, CI, or hosting configuration |
 
 ## Architecture
@@ -286,10 +286,11 @@ Dependencies verified in the repository:
 backend/
   src/
     app.ts                Express app (no listen)
-    index.ts              server bootstrap
-    config/env.ts         environment validation
-    routes/               jobs + analysis routers
-    controllers/          jobs + analysis controllers
+    index.ts              server bootstrap (loads dotenv)
+    config/env.ts         env validation (JWT_SECRET required)
+    auth/                 auth module (controller, middleware, schema, token service, routes)
+    routes/               jobs, admin, profile routers
+    controllers/          jobs, profile, admin controllers
     services/             jobs service (Prisma)
     agents/               supervisor + research/portfolio/fit-score/writer agents
     llm/                  LLMProvider types, GroqClient, logger, retry helper (used by GroqClient)
@@ -298,15 +299,16 @@ backend/
     workers/              job ingestion worker + mock jobs API
     lib/prisma.ts         Prisma singleton
     middleware/           errorHandler, notFound, rateLimiter
-  prisma/schema.prisma    data model + migrations
-  tests/                  7 Vitest test files
+  prisma/schema.prisma    data model + migrations (User role/passwordHash)
+  tests/                  23 Vitest test files
 
 frontend/
   src/
-    app/jobs              jobs list, job detail, results pages (App Router)
-    components/           AnalyzeButton, ResultsContent, FitScoreCard, ResearchSection,
-                          PortfolioMatchesSection, ProposalSection
-    lib/api.ts            backend API client
+    app/                  login, register, admin, jobs, profile pages
+    components/           Navbar, Protected, AnalyzeButton, ResultsContent, FitScoreCard,
+                          ResearchSection, PortfolioMatchesSection, ProposalSection, SkillsSection, PortfolioSection
+    lib/api.ts            backend API client (credentials: include)
+    lib/auth-context.tsx  AuthProvider + useAuth
     lib/types.ts          response types
 ```
 
@@ -320,6 +322,10 @@ Verified from `backend/src/config/env.ts`, `backend/src/llm/GroqClient.ts`, and 
 
 - `DATABASE_URL` — **required**; Postgres connection string used by Prisma and the backend.
 - `GROQ_API_KEY` — **required** to construct the `GroqClient`. This is a real key for actual LLM calls; there is no stub fallback.
+- `JWT_SECRET` — **required**; secret used to sign authentication JWTs. `env.ts` throws at startup if it is missing.
+- `JWT_EXPIRES_IN` — optional; token lifetime, default `7d`.
+- `FRONTEND_URL` — optional; allowed CORS origin. Defaults to `http://localhost:3001`. Must allow `credentials: true`.
+- `NODE_ENV` — optional; `production` switches the auth cookie to `secure` + `sameSite: none`. Defaults to `development` (`sameSite: lax`).
 - `GROQ_MODEL` — optional; default `llama-3.3-70b-versatile`.
 - `PORT` — optional; default `3000`.
 - `RATE_LIMIT_WINDOW_MS` — optional; default `60000`.
@@ -330,7 +336,6 @@ Verified from `backend/src/config/env.ts`, `backend/src/llm/GroqClient.ts`, and 
 Verified from `frontend/src/lib/api.ts` and `frontend/.env.example`:
 
 - `NEXT_PUBLIC_API_URL` — base URL of the backend; the code defaults to `http://localhost:3000`.
-- `NEXT_PUBLIC_DEFAULT_USER_ID` — UUID of an existing user used for analysis requests. Required before the Analyze button can run (the API client throws if it is unset).
 
 ### Run backend (development)
 
@@ -369,43 +374,62 @@ This runs the supervisor outside HTTP with the given job/user IDs. It is not a U
 ```bash
 cd frontend
 export NEXT_PUBLIC_API_URL='http://localhost:3000'
-export NEXT_PUBLIC_DEFAULT_USER_ID='<uuid of an existing user>'
 npm install
 npm run dev
 ```
 
-## API
+The frontend runs on port `3001` (see `next.config` / `frontend` `package.json` `dev` script), while the backend runs on port `3000` — hence the cross-origin setup with `FRONTEND_URL` and `credentials: true`.
 
-Implemented endpoints (backend on `PORT`, default `3000`):
+## Authentication
 
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/health` | Basic health check |
-| `GET` | `/jobs` | List all jobs (`prisma.job.findMany`) |
-| `GET` | `/jobs/:id` | Fetch a job by UUID; `400` invalid id, `404` missing |
-| `GET` | `/jobs/:id/analysis` | Latest analysis for a job (research + fitAssessment + proposal + portfolio matches); `404` if none |
-| `POST` | `/jobs/:id/analyze` | Run the analysis pipeline; rate-limited (default 10/min) |
-| `GET` | `/users/:id/memory` | List all memory/preferences for a user; `400` invalid, `404` missing user |
-| `PUT` | `/users/:id/memory/:key` | Create or update a preference (`{ "value": "..." }`); `400` invalid, `404` missing user |
-| `DELETE` | `/users/:id/memory/:key` | Delete a preference; `404` missing user or memory |
+ProposalPilot uses JWT-based authentication with an **HTTP-only cookie** (no `localStorage`). See [Security Model](#security-model) for details on cookies and CSRF.
 
-### Analysis request
+### Backend auth module
 
-```http
-POST /jobs/:id/analyze
-Content-Type: application/json
+- `POST /auth/register` — create an account. Accepts `{ name, email, password }`. `email` is normalized to lowercase and must be unique. `role` always defaults to `USER` server-side; it can never be set via public registration. Returns `409` on duplicate email.
+- `POST /auth/login` — verify credentials (using `bcryptjs` password hashing), sign a JWT, and set the `auth_token` HTTP-only cookie. Returns `200` with the user, or `401` on invalid credentials.
+- `POST /auth/logout` — clears the `auth_token` cookie.
+- `GET /auth/me` — returns the currently authenticated user (`req.user` from the JWT) or `401` if there is no valid session.
 
-{ "userId": "550e8400-e29b-41d4-a716-446655440000" }
-```
+### Roles and ownership
 
-Responses:
+- `Role` enum: `USER` / `ADMIN`. `role` defaults to `USER` on registration.
+- `authenticate` middleware reads the `auth_token` cookie, verifies the JWT, and populates `req.user` (`{ userId, role }`). 
+- `authorizeRoles("ADMIN")` restricts a route to admins. Admin-only job CRUD lives under `/admin/jobs` (create/update/delete).
+- The server derives identity **exclusively** from `req.user` (the verified JWT) — the client never supplies a `userId` for protected operations, and ownership checks return `403` when a user tries to read/write another user's skills, portfolio, memory, analyses, or proposals.
+- Profile endpoints are available as `/profile/me/*` (authenticated) and legacy `/profile/:id/*` (ownership-checked). Owned-memory endpoints similarly support `/users/me/memory/*`.
+- Analysis and results (`/jobs/:id/analyze`, `/jobs/:id/analysis`) require authentication and are scoped to the calling user.
 
-- `200` on success — `{ "analysisId": "...", "status": "COMPLETED" }`. Note the request is synchronous: it returns only after the whole pipeline has run.
-- `400` on a malformed `:id` or a missing/invalid `userId`.
-- `404` when the user or job does not exist.
-- `500` on a workflow failure — `{ "analysisId": "...", "status": "FAILED", "error": "<sanitized message>" }`.
+### API
 
-There is **no** special `mock-job-1` handling anymore; the endpoint accepts persisted UUID jobs only.
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| `GET` | `/health` | public | Basic health check |
+| `POST` | `/auth/register` | public | Create account (always `USER`) |
+| `POST` | `/auth/login` | public | Sign in, set cookie |
+| `POST` | `/auth/logout` | public | Clear cookie |
+| `GET` | `/auth/me` | **auth** | Current user |
+| `GET` | `/jobs` | public | List all jobs |
+| `GET` | `/jobs/:id` | public | Fetch a job by UUID |
+| `GET` | `/jobs/:id/analysis` | **auth** | Latest analysis for the calling user |
+| `POST` | `/jobs/:id/analyze` | **auth** | Run the pipeline for the calling user |
+| `GET` | `/profile/me` | **auth** | Current user profile |
+| `GET/PUT/DELETE` | `/profile/me/skills` | **auth** | Current user skills |
+| `GET/PUT/DELETE` | `/profile/me/portfolio` | **auth** | Current user portfolio |
+| `GET/PUT/DELETE` | `/users/me/memory/...` | **auth** | Current user preferences |
+| `POST/PUT/DELETE` | `/admin/jobs[/:id]` | **admin** | Create/update/delete jobs |
+| `GET` | `/profile/:id/*`, `/users/:id/memory/*` | **auth** | Legacy ownership-checked routes |
+
+> The `/jobs/:id/analyze` request body no longer carries `userId`. Identity comes from the cookie.
+
+### Security model
+
+- **JWT in an HTTP-only cookie.** The backend signs the JWT and returns it via a `Set-Cookie: auth_token=...` that is `HttpOnly` (inaccessible to JS), scoped to the API origin. On the frontend, the API client always sends `credentials: 'include'` so the cookie is presented on every request. Nothing is stored in `localStorage`, reducing XSS-driven token exfiltration.
+- **Password hashing.** Passwords are hashed with `bcryptjs` and stored as `User.passwordHash`; plaintext is never stored or logged, and the field is never leaked via `/auth/me` or other user responses.
+- **No client-supplied identity.** Protected operations use `req.user.userId` from the verified JWT only. A `userId` in the request body/path is treated as a target for ownership checking, never as the acting identity.
+- **Role enforcement.** Admin job CRUD is gated by `authorizeRoles("ADMIN")`; public registration can only ever create `USER` roles.
+- **Error sanitization.** The error handler returns sanitized 400/404/500 responses and never exposes stack traces, JWT secrets, or provider details.
+- **CSRF decision.** No dedicated CSRF token is implemented. The defense-in-depth posture is: (1) the auth cookie uses `SameSite=Lax` (dev) / `SameSite=None; Secure` (prod), which blocks most cross-site request forgery on state-changing routes, and (2) CORS is restricted to `FRONTEND_URL` with `credentials: true`, so cross-origin authenticated calls are rejected by the browser unless the origin is explicitly allowed. If the app later needs to support a broader set of sites or non-browser clients, an explicit CSRF token (e.g. double-submit cookie) should be added.
 
 ## Development and Testing
 
@@ -422,18 +446,9 @@ Frontend scripts (from `frontend/package.json`):
 
 - `npm run dev`, `npm run build`, `npm start`, `npm run lint`
 
-Test coverage (verified 2026-08-31, `npm test`): **9 test files, 210 tests, all passing**.
+Test coverage (verified, `npm test`): **23 test files, 303 tests, all passing**. This includes `src/auth/**` and security/ownership coverage in `auth.controller.test.ts` (no plaintext password storage, no self-`ADMIN`, 401/403 enforcement, ownership isolation, cookie lifecycle). The memory module and Writer hit 100% statement/line/function coverage in `src/memory/**` and `src/agents/writerAgent.ts`.
 
-- `supervisor.test.ts` — orchestration; parallel research+portfolio; ordering; persistence; failure handling; portfolio ownership validation; error sanitization; user-scoped memory passed to the Writer.
-- `researchAgent.test.ts` — the agentic Observe/Reason/Act loop: FINISH-immediate, LLM-directed SEARCH_WEB, search→FINISH, multiple searches, max-iteration bound, invalid decisions, web-search failure, query validation, and output-contract compatibility. `portfolioAgent.test.ts`, `fitScoreAgent.test.ts`, `writerAgent.test.ts` — agent behavior, Zod validation, provider independence, and Writer memory injection.
-- `memory.test.ts` — Postgres memory store CRUD, upsert semantics, user isolation, and prompt formatting.
-- `memory.controller.test.ts` — user preference API behavior (get/upsert/delete, validation, 404s).
-- `analysis.controller.test.ts` — API behavior for the analyze endpoint (status codes, error mapping).
-- `groqClient.test.ts` — provider behavior, model config, API/network/timeout failures, key handling.
-
-The memory module and Writer both hit 100% statement/line/function coverage in `src/memory/**` and `src/agents/writerAgent.ts`.
-
-The frontend currently has no automated tests. There is no lint configured for the backend.
+The frontend has a lint pass but no automated tests yet.
 
 ## Project Roadmap
 
@@ -451,10 +466,10 @@ The frontend currently has no automated tests. There is no lint configured for t
 
 ### Finalization
 
-- User authentication/authorization (currently a hardcoded user ID).
 - Real-world job ingestion source and scheduled runs.
 - Frontend tests and E2E coverage.
 - Deployment: Docker, CI, and hosting configuration (none exist today).
+- Consider an explicit CSRF token if a broader set of origins/clients becomes supported (see [Security model](#security-model)).
 
 ## Known Discrepancies
 
