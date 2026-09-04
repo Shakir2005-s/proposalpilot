@@ -1,5 +1,5 @@
 "use client";
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import Link from 'next/link';
 import { getAnalysis } from '@/lib/api';
 import type { Job, Analysis } from '@/lib/types';
@@ -19,21 +19,33 @@ export default function ResultsContent({ jobId, initialJob, initialAnalysis, ini
   const [job] = useState<Job | null>(initialJob);
   const [analysis, setAnalysis] = useState<Analysis | null>(initialAnalysis);
   const [error, setError] = useState<string | null>(initialError);
-  const [refreshing, setRefreshing] = useState(false);
 
-  const refresh = useCallback(async () => {
-    if (refreshing) return;
-    setRefreshing(true);
-    setError(null);
+  const loadAnalysis = useCallback(async () => {
     try {
+      // Fetch on the client so the auth cookie is attached to the request.
+      // The server-rendered initialAnalysis is null for authenticated routes
+      // (the SSR fetch has no cookie), so this is the authoritative source.
       const updatedAnalysis = await getAnalysis(jobId).catch(() => null);
       setAnalysis(updatedAnalysis);
+      setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to refresh');
-    } finally {
-      setRefreshing(false);
+      setError(err instanceof Error ? err.message : 'Failed to load results');
     }
-  }, [jobId, refreshing]);
+  }, [jobId]);
+
+  useEffect(() => {
+    if (analysis) return;
+    let mounted = true;
+    (async () => {
+      const updatedAnalysis = await getAnalysis(jobId).catch(() => null);
+      if (!mounted) return;
+      setAnalysis(updatedAnalysis);
+      setError(null);
+    })();
+    return () => { mounted = false; };
+  }, [jobId, analysis]);
+
+  const refresh = useCallback(() => loadAnalysis(), [loadAnalysis]);
 
   if (error && !analysis) {
     return (
