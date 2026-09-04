@@ -7,6 +7,7 @@ import FitScoreCard from '@/components/FitScoreCard';
 import ResearchSection from '@/components/ResearchSection';
 import PortfolioMatchesSection from '@/components/PortfolioMatchesSection';
 import ProposalSection from '@/components/ProposalSection';
+import ProposalCard from '@/components/ProposalCard';
 
 type Props = {
   jobId: string;
@@ -147,11 +148,54 @@ export default function ResultsContent({ jobId, initialJob, initialAnalysis, ini
         <ResearchSection research={analysis.research} />
       )}
 
-      {analysis.proposal && (
-        <ProposalSection content={analysis.proposal.content} />
-      )}
+      <section>
+        <h2 className="text-lg font-semibold mb-3">Proposal Comparison</h2>
+        {/* Overall contextual message (both success / partial / none) */}
+        {(() => {
+          const proposalsList = (analysis.proposals?.length ? analysis.proposals : analysis.proposal ? [analysis.proposal] : []);
+          const successCount = proposalsList.filter(p => {
+            const s = (p as any).status;
+            return s === 'COMPLETED' || (!!p.content && s !== 'FAILED');
+          }).length;
+          const failedCount = proposalsList.filter(p => {
+            const s = (p as any).status;
+            return s === 'FAILED';
+          }).length;
+          const pendingCount = proposalsList.filter(p => (p as any).status === 'PENDING').length;
 
-      {!analysis.proposal && analysis.status === 'COMPLETED' && (
+          if (proposalsList.length === 0) {
+            return <div className="text-sm text-gray-600 mb-3">No proposals are available for this analysis.</div>;
+          }
+
+          if (successCount === proposalsList.length) {
+            return <div className="text-sm text-gray-700 mb-3">Both AI providers generated proposals successfully.</div>;
+          }
+
+          if (successCount > 0 && failedCount > 0) {
+            return <div className="text-sm text-gray-700 mb-3">One proposal was generated successfully. Another provider was unable to generate a proposal.</div>;
+          }
+
+          if (failedCount === proposalsList.length) {
+            return <div className="text-sm text-red-700 mb-3">Neither AI provider was able to generate a proposal. Please try again later.</div>;
+          }
+
+          if (pendingCount > 0) {
+            return <div className="text-sm text-gray-700 mb-3">Proposal generation in progress…</div>;
+          }
+
+          return null;
+        })()}
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          {(analysis.proposals?.length ? analysis.proposals : analysis.proposal ? [analysis.proposal] : []).map((proposal, index) => (
+            <div key={proposal.id ?? `${proposal.provider ?? 'proposal'}-${index}`}> 
+              <ProposalCard proposal={proposal} />
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {!analysis.proposals?.length && !analysis.proposal && analysis.status === 'COMPLETED' && (
         <section>
           <h2 className="text-lg font-semibold mb-3">Proposal</h2>
           <div className="p-4 bg-gray-50 border border-dashed border-gray-300 rounded-lg text-gray-500 text-sm">

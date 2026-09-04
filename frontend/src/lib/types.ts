@@ -50,7 +50,12 @@ export type FitAssessment = {
 export type Proposal = {
   id: string;
   analysisId: string;
-  content: string;
+  provider?: string | null;
+  model?: string | null;
+  content?: string | null;
+  // Optional fields to support provider-level failures or status reporting
+  status?: 'COMPLETED' | 'FAILED' | 'PENDING';
+  errorMessage?: string | null;
   createdAt: string;
 };
 
@@ -64,6 +69,7 @@ export type Analysis = {
   research: Research | null;
   fitAssessment: FitAssessment | null;
   proposal: Proposal | null;
+  proposals: Proposal[];
   analysisMatches: AnalysisPortfolioMatch[];
 };
 
