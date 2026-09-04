@@ -1,0 +1,3 @@
+-- AlterTable
+ALTER TABLE "Proposal" ADD COLUMN IF NOT EXISTS "provider" TEXT;
+ALTER TABLE "Proposal" ADD COLUMN IF NOT EXISTS "model" TEXT;

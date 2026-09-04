@@ -48,7 +48,7 @@ export async function getLatestAnalysis(req: Request, res: Response, next: NextF
       include: {
         research: true,
         fitAssessment: true,
-        proposal: true,
+        proposals: true,
         analysisMatches: {
           include: { portfolioProject: true },
         },
@@ -59,7 +59,15 @@ export async function getLatestAnalysis(req: Request, res: Response, next: NextF
       return res.status(404).json({ error: 'No analysis found for this job' });
     }
 
-    res.json(analysis);
+    const proposals = Array.isArray(analysis.proposals) ? analysis.proposals : [];
+
+    const analysisWithLegacyProposal = {
+      ...analysis,
+      proposal: proposals[0] ?? (analysis as any).proposal ?? null,
+      proposals,
+    };
+
+    res.json(analysisWithLegacyProposal);
   } catch (err) {
     next(err);
   }

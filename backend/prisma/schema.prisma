@@ -86,7 +86,7 @@ model Analysis {
 
   research       Research?
   fitAssessment  FitAssessment?
-  proposal       Proposal?
+  proposals      Proposal[]
   analysisMatches AnalysisPortfolioMatch[]
 }
 
@@ -131,9 +131,13 @@ model FitAssessment {
 
 model Proposal {
   id         String @id @default(uuid()) @db.Uuid
-  analysisId String @unique @db.Uuid
+  analysisId String @db.Uuid
+  provider   String?
+  model      String?
   content    String
   createdAt  DateTime @default(now())
 
   analysis Analysis @relation(fields: [analysisId], references: [id])
+
+  @@index([analysisId])
 }

@@ -23,4 +23,6 @@ export interface LLMResponse<T = unknown> {
 
 export interface LLMProvider {
   generate<T = unknown>(prompt: string): Promise<LLMResponse<T>>;
+  getProviderName?(): string;
+  getModelName?(): string;
 }

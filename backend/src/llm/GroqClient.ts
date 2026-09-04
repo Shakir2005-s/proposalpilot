@@ -64,6 +64,14 @@ export class GroqClient implements LLMProvider {
   private retryDelayMs: number;
   private retryBackoffFactor: number;
 
+  getProviderName(): string {
+    return 'groq';
+  }
+
+  getModelName(): string {
+    return this.model;
+  }
+
   constructor(apiKey: string, model?: string, opts?: GroqClientOptions) {
     if (!apiKey) {
       throw new Error('GROQ_API_KEY is required to initialize GroqClient');

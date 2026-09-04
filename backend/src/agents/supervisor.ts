@@ -25,11 +25,72 @@ function safeErrorMessage(err: unknown): string {
   return 'Internal workflow error';
 }
 
-export function createProposalPilot({ llm, memory }: { llm: LLMProvider; memory?: MemoryStore }) {
+export function createProposalPilot({ llm, secondaryLlm, memory }: { llm: LLMProvider; secondaryLlm?: LLMProvider; memory?: MemoryStore }) {
   const researchAgent = createResearchAgent({ llm });
   const portfolioAgent = createPortfolioAgent({ llm });
   const fitScoreAgent = createFitScoreAgent({ llm });
-  const writerAgent = createWriterAgent({ llm, memory });
+
+  async function persistWriterResults(analysisId: string, input: {
+    userId: string;
+    job: any;
+    research: any;
+    portfolio: any;
+    fitScore: FitScoreOutput;
+  }): Promise<void> {
+    const providers = [
+      {
+        provider: llm.getProviderName ? llm.getProviderName() : 'groq',
+        model: llm.getModelName ? llm.getModelName() : 'default',
+        runner: createWriterAgent({ llm, memory }),
+      },
+    ];
+
+    if (secondaryLlm) {
+      providers.push({
+        provider: secondaryLlm.getProviderName ? secondaryLlm.getProviderName() : 'gemini',
+        model: secondaryLlm.getModelName ? secondaryLlm.getModelName() : 'default',
+        runner: createWriterAgent({ llm: secondaryLlm, memory }),
+      });
+    }
+
+    const results = await Promise.allSettled(
+      providers.map(async ({ runner, provider, model }) => {
+        const writerAgentResult = await runner.runWriter({
+          jobId: input.job.id,
+          payload: {
+            userId: input.userId,
+            job: input.job,
+            research: input.research,
+            portfolio: input.portfolio,
+            fitScore: input.fitScore,
+          },
+        });
+
+        return {
+          provider: providers.length > 1 ? provider : undefined,
+          model: providers.length > 1 ? model : undefined,
+          content: writerAgentResult.data.proposalText,
+        };
+      }),
+    );
+
+    const successful = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
+    if (successful.length === 0) {
+      const failure = results.find((result) => result.status === 'rejected');
+      throw failure && failure.status === 'rejected' ? failure.reason : new Error('Proposal generation failed');
+    }
+
+    for (const proposal of successful) {
+      await prisma.proposal.create({
+        data: {
+          analysisId,
+          content: proposal.content,
+          ...(proposal.provider ? { provider: proposal.provider } : {}),
+          ...(proposal.model ? { model: proposal.model } : {}),
+        },
+      });
+    }
+  }
 
   async function runProposalPilot(jobId: string, userId: string): Promise<FinalResult> {
     logger.info('Supervisor starting', { jobId, userId });
@@ -166,17 +227,12 @@ export function createProposalPilot({ llm, memory }: { llm: LLMProvider; memory?
       if (fitResult!.score >= 70) {
         try {
           logger.info('[Step 3] Writer started');
-          const writerAgentResult = await writerAgent.runWriter({
-            jobId,
-            payload: { userId, job, research: researchResult.data, portfolio: portfolioResult.data, fitScore: fitResult },
-          });
-          const writerResult = writerAgentResult.data;
-
-          await prisma.proposal.create({
-            data: {
-              analysisId,
-              content: writerResult.proposalText,
-            },
+          await persistWriterResults(analysisId, {
+            userId,
+            job,
+            research: researchResult.data,
+            portfolio: portfolioResult.data,
+            fitScore: fitResult,
           });
           logger.info('[Step 3] Proposal persisted');
         } catch (err) {
