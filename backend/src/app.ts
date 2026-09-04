@@ -1,19 +1,27 @@
 import express from 'express';
 import cors from 'cors';
+import cookieParser from 'cookie-parser';
 import notFound from './middleware/notFound';
 import errorHandler from './middleware/errorHandler';
 import jobsRouter from './routes/jobs';
 import jobAnalysisRouter from './routes/analysis';
 import usersRouter from './routes/users';
 import profileRouter from './routes/profile';
+import authRouter from './auth/auth.routes';
+import env from './config/env';
 
 const app = express();
 
-app.use(cors());
+app.use(cookieParser());
+app.use(cors({
+  origin: env.FRONTEND_URL,
+  credentials: true,
+}));
 app.use(express.json());
 
 app.get('/health', (_req, res) => res.json({ status: 'ok' }));
 
+app.use('/auth', authRouter);
 app.use('/jobs', jobsRouter);
 app.use('/jobs', jobAnalysisRouter);
 app.use('/users', usersRouter);
