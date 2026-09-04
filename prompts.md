@@ -399,6 +399,47 @@ Complete the user flow: analyze a job and render the persisted research, fit ass
 
 - Commit `333e31d feat(frontend): add end-to-end job analysis and results experience`. Audit-verified: `npx tsc --noEmit` clean in `frontend`. No frontend automated tests exist yet.
 
+## Week 7 — Live Multi-Model Comparison (Groq + Gemini) — Implementation Notes (2026-09-04)
+
+This entry documents the Week 7 feature: running the same Writer context against two different LLM providers (Groq and Gemini) and persisting both proposals for comparison.
+
+Summary of changes:
+
+- Composition: `backend/src/composition/proposalPilot.ts` now optionally initializes a Gemini client when `GEMINI_API_KEY` is present and passes it as `secondaryLlm` into `createProposalPilot`. This preserves the default Groq-only behavior when Gemini is not configured.
+- Supervisor: `backend/src/agents/supervisor.ts` already supported multiple writer providers; it runs the writers in parallel and persists each successful proposal with `provider` and `model` fields.
+- Gemini provider: `backend/src/llm/GeminiClient.ts` implements `LLMProvider` and mirrors `GroqClient` patterns (timeouts, retries, error wrapping). It uses `GEMINI_API_KEY` and `GEMINI_MODEL` environment variables.
+- Prisma: `backend/prisma/schema.prisma` already declares `provider` and `model` on the `Proposal` model. A migration SQL file was added at `backend/prisma/migrations/20260904000000_add_proposal_provider_model/migration.sql` to add these columns to the DB. Apply this migration locally with `npx prisma migrate dev` or `npx prisma migrate deploy` as appropriate.
+- Frontend: `frontend/src/components/ResultsContent.tsx` already supports rendering multiple proposals and displays `provider` and `model` metadata. No UI rewrite needed.
+- Tests: Added and updated tests to cover model comparison behavior (`backend/tests/modelComparison.test.ts`). Full backend test run passes: `npm test` → all tests green.
+
+Notes & next steps:
+
+- The migration SQL was added to the repo; the developer must run the Prisma migration and `npx prisma generate` locally to synchronize the generated client with the schema. If Prisma cannot be installed in your environment, apply the SQL manually to your Postgres instance.
+- The composition root intentionally guards Gemini initialization so tests and local runs without Gemini keys continue to work.
+- Logging: writer start/complete logs include provider/model information via the existing agent logs.
+
+Files touched (high level):
+
+- `backend/src/composition/proposalPilot.ts`
+- `backend/src/llm/GeminiClient.ts` (provider implementation)
+- `backend/prisma/migrations/20260904000000_add_proposal_provider_model/migration.sql`
+- `backend/tests/modelComparison.test.ts` (covers dual-provider persistence)
+
+Verification commands used locally during implementation:
+
+```bash
+# Run backend unit tests
+cd backend
+npm test
+
+# Apply migrations locally (developer machine)
+cd backend
+npx prisma migrate dev --name add-proposal-provider-model
+npx prisma generate
+```
+
+If you want, I can open a PR with these changes and include a short deployment note showing how to apply the migration in CI. 
+
 ---
 
 ## Phase 3 — Documentation audit (2026-08-28)
