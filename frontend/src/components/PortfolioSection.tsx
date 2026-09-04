@@ -160,7 +160,7 @@ export default function PortfolioSection() {
 
       {projects.length === 0 ? (
         <div className="p-4 border border-dashed border-gray-300 rounded-lg text-gray-500 text-sm">
-          You haven't added any projects yet.
+          You haven&apos;t added any projects yet.
         </div>
       ) : (
         <ul className="space-y-3">

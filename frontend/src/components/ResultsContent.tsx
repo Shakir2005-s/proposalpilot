@@ -6,7 +6,6 @@ import type { Job, Analysis } from '@/lib/types';
 import FitScoreCard from '@/components/FitScoreCard';
 import ResearchSection from '@/components/ResearchSection';
 import PortfolioMatchesSection from '@/components/PortfolioMatchesSection';
-import ProposalSection from '@/components/ProposalSection';
 import ProposalCard from '@/components/ProposalCard';
 
 type Props = {
@@ -154,14 +153,14 @@ export default function ResultsContent({ jobId, initialJob, initialAnalysis, ini
         {(() => {
           const proposalsList = (analysis.proposals?.length ? analysis.proposals : analysis.proposal ? [analysis.proposal] : []);
           const successCount = proposalsList.filter(p => {
-            const s = (p as any).status;
+            const s = p.status;
             return s === 'COMPLETED' || (!!p.content && s !== 'FAILED');
           }).length;
           const failedCount = proposalsList.filter(p => {
-            const s = (p as any).status;
+            const s = p.status;
             return s === 'FAILED';
           }).length;
-          const pendingCount = proposalsList.filter(p => (p as any).status === 'PENDING').length;
+          const pendingCount = proposalsList.filter(p => p.status === 'PENDING').length;
 
           if (proposalsList.length === 0) {
             return <div className="text-sm text-gray-600 mb-3">No proposals are available for this analysis.</div>;
