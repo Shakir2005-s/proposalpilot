@@ -32,8 +32,8 @@ import {
 
 const mockPrisma = vi.mocked(prisma);
 
-function mockReq(overrides: { params?: Record<string, string>; body?: any } = {}) {
-  return { params: overrides.params || {}, body: overrides.body || {} } as any;
+function mockReq(overrides: { params?: Record<string, string>; body?: any; user?: { userId: string; role: string } } = {}) {
+  return { params: overrides.params || {}, body: overrides.body || {}, user: overrides.user || undefined } as any;
 }
 
 function mockRes() {
@@ -58,7 +58,7 @@ describe('profile skill endpoints', () => {
     ] as any);
 
     const res = mockRes();
-    await getUserSkills(mockReq({ params: { id: UUID } }), res, vi.fn());
+    await getUserSkills(mockReq({ params: { id: UUID }, user: { userId: UUID, role: 'USER' } }), res, vi.fn());
 
     expect(res.json).toHaveBeenCalledWith([
       { id: 's-1', userId: UUID, name: 'TypeScript' },
@@ -69,9 +69,16 @@ describe('profile skill endpoints', () => {
     mockPrisma.skill.findFirst.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', userId: UUID, name: 'React' } as any);
     const res = mockRes();
 
-    await createUserSkill(mockReq({ params: { id: UUID }, body: { name: 'React' } }), res, vi.fn());
+    await createUserSkill(mockReq({ params: { id: UUID }, body: { name: 'React' }, user: { userId: UUID, role: 'USER' } }), res, vi.fn());
 
     expect(res.status).toHaveBeenCalledWith(409);
+  });
+
+  it('returns 403 when accessing another user skills', async () => {
+    const OTHER = '660e8400-e29b-41d4-a716-446655440001';
+    const res = mockRes();
+    await getUserSkills(mockReq({ params: { id: OTHER }, user: { userId: UUID, role: 'USER' } }), res, vi.fn());
+    expect(res.status).toHaveBeenCalledWith(403);
   });
 });
 
@@ -82,7 +89,7 @@ describe('profile portfolio endpoints', () => {
     ] as any);
 
     const res = mockRes();
-    await getUserPortfolioProjects(mockReq({ params: { id: UUID } }), res, vi.fn());
+    await getUserPortfolioProjects(mockReq({ params: { id: UUID }, user: { userId: UUID, role: 'USER' } }), res, vi.fn());
 
     expect(res.json).toHaveBeenCalledWith([
       { id: '22222222-2222-4222-8222-222222222222', userId: UUID, title: 'ProposalPilot', description: 'AI workflow', url: 'https://example.com' },
@@ -100,7 +107,7 @@ describe('profile portfolio endpoints', () => {
 
     const res = mockRes();
     await updateUserPortfolioProject(
-      mockReq({ params: { id: UUID, projectId }, body: { title: 'New', description: 'new', url: 'https://new.example.com' } }),
+      mockReq({ params: { id: UUID, projectId }, body: { title: 'New', description: 'new', url: 'https://new.example.com' }, user: { userId: UUID, role: 'USER' } }),
       res,
       vi.fn(),
     );

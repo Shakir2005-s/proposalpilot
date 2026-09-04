@@ -8,6 +8,10 @@ vi.hoisted(() => {
   process.env.DATABASE_URL = 'postgresql://test:test@localhost:5432/test';
   process.env.RATE_LIMIT_WINDOW_MS = '60000';
   process.env.RATE_LIMIT_MAX = '10';
+  process.env.JWT_SECRET = 'test-secret-for-app-tests';
+  process.env.JWT_EXPIRES_IN = '24h';
+  process.env.FRONTEND_URL = 'http://localhost:3001';
+  process.env.NODE_ENV = 'development';
 });
 
 vi.mock('../src/lib/prisma', () => {
@@ -32,6 +36,15 @@ vi.mock('../src/lib/prisma', () => {
 
 vi.mock('../src/composition/proposalPilot', () => ({
   runProposalPilot: vi.fn(),
+}));
+
+// Mock auth middleware to auto-attach a user for integration tests
+vi.mock('../src/auth/auth.middleware', () => ({
+  authenticate: vi.fn((req: any, _res: any, next: any) => {
+    req.user = { userId: '660e8400-e29b-41d4-a716-446655440001', role: 'USER' };
+    next();
+  }),
+  authorizeRoles: vi.fn(() => (_req: any, _res: any, next: any) => next()),
 }));
 
 import app from '../src/app';
@@ -125,14 +138,14 @@ describe('GET /jobs/:id/analysis', () => {
       id: UUID, title: 'Dev', description: 'd', clientName: 'Co', source: 'mock',
     } as any);
     mockPrisma.analysis.findFirst.mockResolvedValue({
-      id: 'a-1', status: 'COMPLETED', research: null, fitAssessment: null, proposal: null, analysisMatches: [],
+      id: 'a-1', userId: UUID_B, status: 'COMPLETED', research: null, fitAssessment: null, proposal: null, analysisMatches: [],
     } as any);
     const { status, body } = await request(`/jobs/${UUID}/analysis`);
     expect(status).toBe(200);
     expect((body as any).id).toBe('a-1');
     expect(mockPrisma.analysis.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { jobId: UUID },
+        where: { jobId: UUID, userId: UUID_B },
         orderBy: { createdAt: 'desc' },
       }),
     );
@@ -162,14 +175,14 @@ describe('GET /jobs/:id/analysis', () => {
 });
 
 describe('POST /jobs/:id/analyze', () => {
-  it('runs the pipeline and returns COMPLETED', async () => {
+  it('runs the pipeline and returns COMPLETED using authenticated user', async () => {
     mockRunProposalPilot.mockResolvedValue({
       analysisId: 'a-1', status: 'completed',
     });
     const { status, body } = await request(`/jobs/${UUID}/analyze`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId: UUID_B }),
+      body: JSON.stringify({}),
     });
     expect(status).toBe(200);
     expect(body).toEqual({ analysisId: 'a-1', status: 'COMPLETED' });
@@ -183,41 +196,31 @@ describe('POST /jobs/:id/analyze', () => {
     const { status, body } = await request(`/jobs/${UUID}/analyze`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId: UUID_B }),
+      body: JSON.stringify({}),
     });
     expect(status).toBe(404);
     expect(body).toEqual({ error: 'User not found' });
-  });
-
-  it('rejects a missing userId with 400', async () => {
-    const { status, body } = await request(`/jobs/${UUID}/analyze`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
-    expect(status).toBe(400);
-    expect(body).toEqual({ error: 'Invalid or missing userId' });
   });
 });
 
 describe('memory endpoints', () => {
   it('GET /users/:id/memory returns stored preferences', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({ id: UUID, name: 'A', email: 'a@a.com' } as any);
+    mockPrisma.user.findUnique.mockResolvedValue({ id: UUID_B, name: 'A', email: 'a@a.com' } as any);
     mockPrisma.userMemory.findMany.mockResolvedValue([
-      { id: 'm-1', userId: UUID, key: 'tone', value: 'professional', createdAt: new Date(), updatedAt: new Date() },
+      { id: 'm-1', userId: UUID_B, key: 'tone', value: 'professional', createdAt: new Date(), updatedAt: new Date() },
     ] as any);
-    const { status, body } = await request(`/users/${UUID}/memory`);
+    const { status, body } = await request(`/users/${UUID_B}/memory`);
     expect(status).toBe(200);
     expect(body).toHaveLength(1);
     expect((body as any)[0].key).toBe('tone');
   });
 
   it('PUT /users/:id/memory/:key upserts a preference', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({ id: UUID, name: 'A', email: 'a@a.com' } as any);
+    mockPrisma.user.findUnique.mockResolvedValue({ id: UUID_B, name: 'A', email: 'a@a.com' } as any);
     mockPrisma.userMemory.upsert.mockResolvedValue({
-      id: 'm-1', userId: UUID, key: 'tone', value: 'professional', createdAt: new Date(), updatedAt: new Date(),
+      id: 'm-1', userId: UUID_B, key: 'tone', value: 'professional', createdAt: new Date(), updatedAt: new Date(),
     } as any);
-    const { status, body } = await request(`/users/${UUID}/memory/tone`, {
+    const { status, body } = await request(`/users/${UUID_B}/memory/tone`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ value: 'professional' }),
@@ -227,10 +230,16 @@ describe('memory endpoints', () => {
   });
 
   it('DELETE /users/:id/memory/:key deletes a preference (204)', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({ id: UUID, name: 'A', email: 'a@a.com' } as any);
+    mockPrisma.user.findUnique.mockResolvedValue({ id: UUID_B, name: 'A', email: 'a@a.com' } as any);
     mockPrisma.userMemory.deleteMany.mockResolvedValue({ count: 1 });
-    const { status } = await request(`/users/${UUID}/memory/tone`, { method: 'DELETE' });
+    const { status } = await request(`/users/${UUID_B}/memory/tone`, { method: 'DELETE' });
     expect(status).toBe(204);
+  });
+
+  it('GET /users/:id/memory returns 403 for another user', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({ id: UUID, name: 'A', email: 'a@a.com' } as any);
+    const { status } = await request(`/users/${UUID}/memory`);
+    expect(status).toBe(403);
   });
 });
 
@@ -264,14 +273,14 @@ describe('rate limiter on analyze', () => {
       await request(`/jobs/${UUID}/analyze`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: UUID_B }),
+        body: JSON.stringify({}),
       });
     }
 
     const { status } = await request(`/jobs/${UUID}/analyze`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId: UUID_B }),
+      body: JSON.stringify({}),
     });
 
     expect(status).toBe(429);

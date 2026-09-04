@@ -42,8 +42,15 @@ export async function getLatestAnalysis(req: Request, res: Response, next: NextF
       return res.status(404).json({ error: 'Not Found' });
     }
 
+    const whereClause: Record<string, string> = { jobId: id };
+
+    // If authenticated, only return the user's own analysis
+    if (req.user) {
+      whereClause.userId = req.user.userId;
+    }
+
     const analysis = await prisma.analysis.findFirst({
-      where: { jobId: id },
+      where: whereClause,
       orderBy: { createdAt: 'desc' },
       include: {
         research: true,

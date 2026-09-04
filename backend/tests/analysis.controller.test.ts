@@ -40,10 +40,11 @@ vi.mock('../src/composition/proposalPilot', () => ({
 
 const mockRunProposalPilot = vi.mocked(runProposalPilot);
 
-function mockReq(overrides: { params?: Record<string, string>; body?: any } = {}) {
+function mockReq(overrides: { params?: Record<string, string>; body?: any; user?: { userId: string; role: string } } = {}) {
   return {
     params: overrides.params || {},
     body: overrides.body || {},
+    user: overrides.user || undefined,
   } as any;
 }
 
@@ -59,11 +60,13 @@ beforeEach(() => {
   mockRunProposalPilot.mockResolvedValue({ analysisId: 'a-001', status: 'completed' });
 });
 
+const AUTH_USER = { userId: '660e8400-e29b-41d4-a716-446655440001', role: 'USER' };
+
 describe('POST /jobs/:id/analyze', () => {
-  it('valid user + job creates Analysis via runProposalPilot', async () => {
+  it('authenticated user + valid job creates Analysis via runProposalPilot', async () => {
     const req = mockReq({
       params: { id: '550e8400-e29b-41d4-a716-446655440000' },
-      body: { userId: '660e8400-e29b-41d4-a716-446655440001' },
+      user: AUTH_USER,
     });
     const res = mockRes();
     const next = vi.fn();
@@ -80,25 +83,24 @@ describe('POST /jobs/:id/analyze', () => {
     });
   });
 
-  it('invalid user UUID rejected', async () => {
+  it('unauthenticated request rejected with 401', async () => {
     const req = mockReq({
       params: { id: '550e8400-e29b-41d4-a716-446655440000' },
-      body: { userId: 'not-a-uuid' },
     });
     const res = mockRes();
     const next = vi.fn();
 
     await analyzeJob(req, res, next);
 
-    expect(res.status).toHaveBeenCalledWith(400);
-    expect(res.json).toHaveBeenCalledWith({ error: 'Invalid or missing userId' });
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.json).toHaveBeenCalledWith({ error: 'Authentication required' });
     expect(mockRunProposalPilot).not.toHaveBeenCalled();
   });
 
   it('invalid job UUID rejected', async () => {
     const req = mockReq({
       params: { id: 'not-a-uuid' },
-      body: { userId: '660e8400-e29b-41d4-a716-446655440001' },
+      user: AUTH_USER,
     });
     const res = mockRes();
     const next = vi.fn();
@@ -110,24 +112,10 @@ describe('POST /jobs/:id/analyze', () => {
     expect(mockRunProposalPilot).not.toHaveBeenCalled();
   });
 
-  it('missing userId rejected', async () => {
-    const req = mockReq({
-      params: { id: '550e8400-e29b-41d4-a716-446655440000' },
-      body: {},
-    });
-    const res = mockRes();
-    const next = vi.fn();
-
-    await analyzeJob(req, res, next);
-
-    expect(res.status).toHaveBeenCalledWith(400);
-    expect(res.json).toHaveBeenCalledWith({ error: 'Invalid or missing userId' });
-  });
-
   it('Analysis starts as RUNNING via runProposalPilot', async () => {
     const req = mockReq({
       params: { id: '550e8400-e29b-41d4-a716-446655440000' },
-      body: { userId: '660e8400-e29b-41d4-a716-446655440001' },
+      user: AUTH_USER,
     });
     const res = mockRes();
     const next = vi.fn();
@@ -149,7 +137,7 @@ describe('POST /jobs/:id/analyze', () => {
 
     const req = mockReq({
       params: { id: '550e8400-e29b-41d4-a716-446655440000' },
-      body: { userId: '660e8400-e29b-41d4-a716-446655440001' },
+      user: AUTH_USER,
     });
     const res = mockRes();
     const next = vi.fn();
@@ -173,7 +161,7 @@ describe('POST /jobs/:id/analyze', () => {
 
     const req = mockReq({
       params: { id: '550e8400-e29b-41d4-a716-446655440000' },
-      body: { userId: '660e8400-e29b-41d4-a716-446655440001' },
+      user: AUTH_USER,
     });
     const res = mockRes();
     const next = vi.fn();
@@ -193,7 +181,7 @@ describe('POST /jobs/:id/analyze', () => {
 
     const req = mockReq({
       params: { id: '550e8400-e29b-41d4-a716-446655440000' },
-      body: { userId: '660e8400-e29b-41d4-a716-446655440001' },
+      user: AUTH_USER,
     });
     const res = mockRes();
     const next = vi.fn();
@@ -209,7 +197,7 @@ describe('POST /jobs/:id/analyze', () => {
 
     const req = mockReq({
       params: { id: '550e8400-e29b-41d4-a716-446655440000' },
-      body: { userId: '660e8400-e29b-41d4-a716-446655440001' },
+      user: AUTH_USER,
     });
     const res = mockRes();
     const next = vi.fn();
