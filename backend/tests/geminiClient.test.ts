@@ -31,7 +31,7 @@ describe('GeminiClient', () => {
     expect(result.success).toBe(true);
     expect(result.output).toBe('Hello from Gemini');
     expect(mockGenerateContent).toHaveBeenCalledWith({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.6-flash',
       contents: 'Say hello',
     });
   });

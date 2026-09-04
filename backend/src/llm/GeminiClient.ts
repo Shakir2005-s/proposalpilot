@@ -2,7 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import type { LLMProvider, LLMResponse } from './types';
 import { retry } from './retry';
 
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+const DEFAULT_MODEL = 'gemini-3.6-flash';
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_RETRIES = 2;
 const DEFAULT_RETRY_DELAY_MS = 200;
@@ -117,6 +117,20 @@ export function createGeminiClientFromEnv(): GeminiClient {
     throw new Error('GEMINI_API_KEY environment variable is required');
   }
 
-  const model = process.env.GEMINI_MODEL || DEFAULT_MODEL;
+  // Allow projects that still have older model names in env to continue
+  // working by mapping known deprecated model names to supported ones.
+  let model = process.env.GEMINI_MODEL || DEFAULT_MODEL;
+  const deprecatedMap: Record<string, string> = {
+    'gemini-2.5-flash': 'gemini-3.6-flash',
+  };
+
+  if (deprecatedMap[model]) {
+    // Emit a visible warning so operators can update their .env, but keep
+    // existing deployments working without forcing manual edits.
+    // eslint-disable-next-line no-console
+    console.warn(`[GeminiClient] mapped deprecated model "${model}" to "${deprecatedMap[model]}"`);
+    model = deprecatedMap[model];
+  }
+
   return new GeminiClient(key, model);
 }
