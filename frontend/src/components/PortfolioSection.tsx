@@ -86,23 +86,25 @@ export default function PortfolioSection() {
 
   return (
     <section className="mt-6">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold mb-3">Portfolio</h2>
+      <div className="flex items-center justify-between gap-3 mb-3">
+        <h2 className="border-l-2 border-accent pl-3 text-xl font-semibold text-ink font-display">
+          Portfolio
+        </h2>
         <button
           onClick={() => {
             setEditing(emptyProject());
             setEditingId(null);
           }}
-          className="px-3 py-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+          className="px-4 py-2 bg-accent text-white text-sm font-medium rounded-md hover:bg-accent/90 transition-colors"
         >
           Add Project
         </button>
       </div>
 
-      {error && <div className="text-sm text-red-700 bg-red-50 p-2 rounded-lg mb-3">{error}</div>}
+      {error && <div role="alert" className="text-sm text-destructive bg-destructive/10 p-3 rounded-md mb-4">{error}</div>}
 
       {editing && (
-        <div className="p-4 border rounded-lg mb-4">
+        <div className="p-4 border border-gray-200 rounded-md bg-white mb-4">
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -111,36 +113,39 @@ export default function PortfolioSection() {
             className="space-y-3"
           >
             <div>
-              <label className="text-sm block mb-1">Title *</label>
+              <label htmlFor="project-title" className="text-sm font-medium block mb-1 text-ink">Title *</label>
               <input
+                id="project-title"
                 value={editing.title}
                 onChange={(e) => setEditing({ ...editing, title: e.target.value })}
-                className="w-full px-3 py-2 border rounded-lg"
+                className="w-full px-3 py-2 text-ink border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-accent focus:border-accent"
                 required
               />
             </div>
             <div>
-              <label className="text-sm block mb-1">Description</label>
+              <label htmlFor="project-description" className="text-sm font-medium block mb-1 text-ink">Description</label>
               <textarea
+                id="project-description"
                 value={editing.description}
                 onChange={(e) => setEditing({ ...editing, description: e.target.value })}
-                className="w-full px-3 py-2 border rounded-lg"
+                className="w-full px-3 py-2 text-ink border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-accent focus:border-accent"
                 rows={4}
                 placeholder="Describe the project, the problem you solved, your contribution, the technologies used, and the outcome."
               />
             </div>
             <div>
-              <label className="text-sm block mb-1">URL</label>
+              <label htmlFor="project-url" className="text-sm font-medium block mb-1 text-ink">URL</label>
               <input
+                id="project-url"
                 value={editing.url}
                 onChange={(e) => setEditing({ ...editing, url: e.target.value })}
-                className="w-full px-3 py-2 border rounded-lg"
+                className="w-full px-3 py-2 text-ink border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-accent focus:border-accent"
                 placeholder="https://yourproject.example"
               />
             </div>
 
             <div className="flex gap-2">
-              <button type="submit" disabled={loading} className="px-4 py-2 bg-green-600 text-white rounded-lg disabled:opacity-50">
+              <button type="submit" disabled={loading} className="px-4 py-2 bg-accent text-white font-medium rounded-md hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
                 {loading ? 'Saving…' : editingId ? 'Save Project' : 'Create Project'}
               </button>
               <button
@@ -149,7 +154,7 @@ export default function PortfolioSection() {
                   setEditing(null);
                   setEditingId(null);
                 }}
-                className="px-4 py-2 bg-gray-100 rounded-lg"
+                className="px-4 py-2 bg-surface text-ink font-medium rounded-md hover:bg-gray-200 transition-colors"
               >
                 Cancel
               </button>
@@ -159,19 +164,19 @@ export default function PortfolioSection() {
       )}
 
       {projects.length === 0 ? (
-        <div className="p-4 border border-dashed border-gray-300 rounded-lg text-gray-500 text-sm">
-          You haven&apos;t added any projects yet.
+        <div className="p-5 border border-dashed border-gray-300 rounded-md text-muted text-sm">
+          You haven&apos;t added any projects yet. Add a project to showcase your professional work.
         </div>
       ) : (
-        <ul className="space-y-3">
+        <ul className="space-y-4">
           {projects.map((p) => (
-            <li key={p.id} className="p-4 border rounded-lg">
+            <li key={p.id} className="p-4 border border-gray-200 border-l-4 border-l-accent rounded-md bg-white">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <h3 className="font-medium">{p.title}</h3>
-                  {p.description && <p className="text-sm text-gray-600 mt-1 line-clamp-2">{p.description}</p>}
+                  <h3 className="font-medium text-ink">{p.title}</h3>
+                  {p.description && <p className="text-sm text-muted mt-1 line-clamp-2">{p.description}</p>}
                   {p.url && (
-                    <a href={p.url} target="_blank" rel="noopener noreferrer" className="text-sm text-blue-600 hover:underline">
+                    <a href={p.url} target="_blank" rel="noopener noreferrer" className="text-sm text-accent hover:underline">
                       View ↗
                     </a>
                   )}
@@ -182,13 +187,13 @@ export default function PortfolioSection() {
                       setEditing(p);
                       setEditingId(p.id ?? null);
                     }}
-                    className="px-3 py-1.5 bg-gray-100 rounded-lg"
+                    className="px-3 py-1.5 bg-surface text-ink text-sm font-medium rounded-md hover:bg-gray-200 transition-colors"
                   >
                     Edit
                   </button>
                   <button
                     onClick={() => handleDelete(p.id!, p.title)}
-                    className="px-3 py-1.5 bg-red-50 text-red-700 rounded-lg"
+                    className="px-3 py-1.5 border border-destructive/40 text-destructive text-sm font-medium rounded-md hover:bg-destructive/10 transition-colors"
                   >
                     Delete
                   </button>

@@ -65,9 +65,11 @@ export default function SkillsSection() {
 
   return (
     <section>
-      <h2 className="text-lg font-semibold mb-3">My Skills</h2>
+      <h2 className="border-l-2 border-accent pl-3 text-xl font-semibold text-ink font-display mb-3">
+        My Skills
+      </h2>
 
-      <p className="text-sm text-gray-500 mb-3">Add your technical and professional skills to improve job matching.</p>
+      <p className="text-sm text-muted mb-4">Add your technical and professional skills to improve job matching.</p>
 
       <div className="flex gap-3 items-start">
         <input
@@ -75,37 +77,37 @@ export default function SkillsSection() {
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKey}
           placeholder="Add a skill (press Enter)"
-          className="flex-1 px-3 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-200"
+          className="flex-1 px-3 py-2 text-ink border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-accent focus:border-accent disabled:bg-gray-50 disabled:text-muted"
           aria-label="Add a skill"
           disabled={loading}
         />
         <button
           onClick={() => addSkill(input)}
           disabled={loading || !input.trim()}
-          className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
+          className="px-4 py-2 bg-accent text-white text-sm font-medium rounded-md hover:bg-accent/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
           {loading ? 'Adding…' : 'Add'}
         </button>
       </div>
 
       {error && (
-        <div className="mt-3 text-sm text-red-700 bg-red-50 p-2 rounded-lg">{error}</div>
+        <div role="alert" className="mt-3 text-sm text-destructive bg-destructive/10 p-3 rounded-md">{error}</div>
       )}
 
-      <div className="mt-4">
+      <div className="mt-5">
         {skills.length === 0 ? (
-          <div className="p-4 border border-dashed border-gray-300 rounded-lg text-gray-500 text-sm">
-            No skills added yet. Add your technical and professional skills to improve job matching.
+          <div className="p-5 border border-dashed border-gray-300 rounded-md text-muted text-sm">
+            You haven&apos;t added any skills yet. Use the field above to add your first technical or professional skill.
           </div>
         ) : (
           <ul className="flex flex-wrap gap-2">
             {skills.map((skill) => (
-              <li key={skill.id} className="flex items-center gap-2 bg-gray-100 px-3 py-1 rounded-full text-sm">
+              <li key={skill.id} className="flex items-center gap-2 bg-surface border border-accent/25 text-ink px-3 py-1.5 rounded-md text-sm font-medium">
                 <span>{skill.name}</span>
                 <button
                   onClick={() => removeSkill(skill)}
                   aria-label={`Remove ${skill.name}`}
-                  className="text-gray-500 hover:text-red-600"
+                  className="text-muted hover:text-destructive"
                 >
                   ×
                 </button>
