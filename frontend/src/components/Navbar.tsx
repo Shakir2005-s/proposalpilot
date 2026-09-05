@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
+import UserMenu from '@/components/UserMenu';
 
 export default function Navbar() {
   const { user, isAuthenticated, isAdmin, loading, logout } = useAuth();
@@ -30,7 +31,7 @@ export default function Navbar() {
             ProposalPilot
           </Link>
           {isAuthenticated && (
-            <nav className="hidden sm:flex gap-4 text-sm">
+            <nav className="hidden sm:flex items-center gap-4 text-sm">
               <Link href="/jobs" className={isActive('/jobs') ? 'text-accent font-medium border-b-2 border-accent pb-0.5' : 'text-muted hover:text-ink transition-colors'}>
                 Jobs
               </Link>
@@ -65,20 +66,7 @@ export default function Navbar() {
             </nav>
           )}
 
-          {isAuthenticated && user && (
-            <div className="flex items-center gap-3 text-sm">
-              <span className="hidden sm:inline text-gray-600">{user.name}</span>
-              <span className="hidden sm:inline text-xs px-2 py-0.5 bg-gray-100 text-gray-600 rounded-full">
-                {user.role === 'ADMIN' ? 'Admin' : 'User'}
-              </span>
-              <button
-                onClick={handleLogout}
-                className="px-3 py-1.5 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 transition-colors"
-              >
-                Logout
-              </button>
-            </div>
-          )}
+          {isAuthenticated && user && <UserMenu user={user} onLogout={handleLogout} />}
         </div>
       </div>
 
