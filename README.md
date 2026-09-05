@@ -1,486 +1,508 @@
 # ProposalPilot
 
-## Project Overview
+ProposalPilot is an AI-powered freelance proposal assistant. It analyzes a job posting against a freelancer's skills and portfolio, scores how well the job fits, and drafts a tailored proposal when the fit is strong — optionally generating competing drafts from two different LLM providers.
 
-ProposalPilot is an AI-powered freelance proposal assistant. It analyzes a job posting against a user's skills and portfolio, scores how well the job fits, and drafts a tailored proposal when the fit is strong.
+This is a working, developer-focused prototype that runs locally against PostgreSQL. It uses real LLM calls (Groq by default, Google Gemini optionally) and persists the full analysis pipeline so every review can be re-visited in the web UI.
 
-This is a Phase 3 prototype. The repository implements a working end-to-end pipeline: job ingestion, a REST API, a PostgreSQL-backed persistence layer, a deterministic agent orchestrator, real Groq-backed LLM calls, and a Next.js frontend that lists jobs, triggers analysis, and renders results.
+## Overview
 
-The repository is developer-focused. It runs locally against a PostgreSQL instance and requires a valid Groq API key for real AI generation.
+The core workflow is a supervised agent pipeline triggered from the UI or the API:
 
-## Problem
+```text
+User → Job → Analysis → Research + Portfolio (parallel) → Fit Score → Proposal Generation → Persisted Results
+```
 
-Freelancers evaluate job postings against their portfolio and skills before deciding whether to bid, then write a proposal from scratch for each posting. This is time-consuming and repetitive. ProposalPilot is intended to automate the evaluation and drafting so a freelancer can review an analysis and a draft rather than starting from zero.
+1. A freelancer (or an admin) adds **skills** and **portfolio projects** that describe their background.
+2. Jobs are seeded into the database by a CLI ingestion worker (mock source) or an admin.
+3. The user picks a **job** and starts an **analysis**.
+4. A deterministic **Supervisor** runs a **Research Agent** (an LLM-directed web-search loop) and a **Portfolio Agent** in parallel.
+5. A **Fit Score Agent** scores the job 0–100 and lists strengths and gaps.
+6. If the score is **≥ 70**, a **Writer Agent** drafts a proposal. When both LLM providers are configured, the Writer runs once per provider in parallel and each outcome is persisted independently as its own proposal.
+7. All stages are persisted to PostgreSQL and rendered on the **results** page.
 
-## Solution
+The pipeline runs **synchronously within the `POST /jobs/:id/analyze` request**; the `Analysis` row nevertheless tracks a `RUNNING → COMPLETED | FAILED` lifecycle.
 
-ProposalPilot runs a supervised agent pipeline for a job:
+## Features
 
-1. **Research Agent** runs a bounded, LLM-directed loop: it decides whether to search the web (DuckDuckGo) for context about the opportunity, forms each search query itself based on the job and prior results, and stops when it has enough information.
-2. **Portfolio Agent** compares the job against the user's portfolio projects and skills.
-3. The two first stages run **in parallel**; the pipeline joins on both.
-4. **Fit Score Agent** produces a 0–100 score, a recommendation, and strengths/gaps.
-5. **Writer Agent** drafts a proposal **only when the fit score meets a threshold (≥ 70)**.
+Implemented today (verify against the repo before extending):
 
-Every agent output is validated against a strict Zod schema before it is persisted. Results are stored per analysis (Research, portfolio matches, FitAssessment, Proposal) and can be retrieved and rendered in the web UI.
+- **Authentication** — register/login/logout with JWT in an HTTP-only cookie; roles `USER` / `ADMIN`; ownership checks on all owned resources.
+- **Job ingestion** — CLI worker (`npm run ingest:jobs`) that validates 11 mock postings with Zod, trims fields, and dedupes on the `Job(title, clientName)` unique index.
+- **Job browsing** — public, paginated job list (`page`, `limit`, `total`, `totalPages`) and job detail.
+- **Job analysis** — `POST /jobs/:id/analyze` (authenticated, rate-limited) runs the full pipeline and persists results.
+- **AI research** — Research Agent runs a bounded, LLM-directed **Observe → Decide → Act** loop using a real DuckDuckGo web-search tool; it decides its own queries and when to stop.
+- **Portfolio matching** — Portfolio Agent scores the job against the user's portfolio projects/skills; matches are re-validated against real project IDs before persisting.
+- **Fit scoring** — LLM-generated 0–100 score, recommendation, strengths, and gaps, persisted as a `FitAssessment`.
+- **Proposal generation** — Writer Agent drafts a proposal only when the fit score is ≥ 70.
+- **Multiple LLM providers** — Groq is always wired (primary); Google Gemini runs a second, parallel writer pass when `GEMINI_API_KEY` is set. Same context, identical fit score, one proposal row per provider.
+- **Provider-level failure handling** — each provider's outcome is persisted (`COMPLETED` / `FAILED`); one failing provider does not invalidate a successful one.
+- **Persistent results** — research, fit assessment, portfolio matches, and per-provider proposals are stored per analysis and retrieved by the UI.
+- **User memory/preferences** — PostgreSQL-backed key/value preferences (`UserMemory`) that are injected into the Writer's prompt on later runs.
+- **Profile management UI/API** — manage skills and portfolio projects (`/profile` page and `/profile/me/*` API).
+- **Admin job management** — admin-only UI and API to create/edit/delete job postings.
+- **Frontend results UI** — results page renders fit score, strengths/gaps, portfolio matches, research (with sources), and a side-by-side proposal comparison with per-provider status badges and copy-to-clipboard.
+- **Validation** — Zod schemas on every agent output, on auth input, on pagination, and UUID validation on route params.
+- **Tests** — Vitest suite (23 files, 320 tests).
 
-Capabilities still to come (multi-provider routing, memory, authentication, deployment) are listed under [Project Roadmap](#project-roadmap). They are not implemented.
-
-## Current Implementation Status
-
-| Feature | Status | Notes |
-|---|---|---|
-| API / backend foundation | Implemented | Express + TypeScript, CORS, JSON parsing, centralized error handling, rate limiting |
-| PostgreSQL / Prisma | Implemented | Full schema + migrations; see [known discrepancy](#known-discrepancies) on the `Job` unique index |
-| Job ingestion | Implemented | CLI worker (`npm run ingest:jobs`), mock jobs source, Zod validation, duplicate handling |
-| User / portfolio data model | Implemented | `User`, `Skill`, `PortfolioProject` with relations; data must be seeded manually in the DB |
-| Analysis workflow | Implemented | Persisted lifecycle: `RUNNING` → `COMPLETED` / `FAILED` with `errorMessage` |
-| Parallel Research + Portfolio execution | Implemented | `Promise.allSettled` over both agents; pipeline joins before fit score |
-| Fit Score | Implemented | Real LLM call, strict Zod validation, persisted as `FitAssessment` |
-| Proposal generation | Implemented | Writer runs when fit score ≥ 70; proposal persisted |
-| LLMProvider abstraction | Implemented | Provider-neutral contract in `src/llm/types.ts` |
-| Groq integration | Implemented | Real `groq-sdk` calls (`llama-3.3-70b-versatile` default); no stub |
-| Second LLM provider | Planned | Only Groq is implemented today |
-| Multi-model routing | Planned | Not implemented |
-| Agent tools / skills | Implemented (Research) | Research agent runs an LLM-directed Observe → Decide → Act loop with real web search (DuckDuckGo) |
-| Reusable user memory | Implemented | Persistent key/value preferences (`UserMemory`) retrieved before proposal generation; see [Memory](#memory) |
-| Memory management API | Implemented | `GET/PUT/DELETE /users/:id/memory/:key?` to create/update/read stable preferences |
-| Validation | Implemented | Zod schemas on every agent output; UUID validation on API routes; env validation |
-| Failure handling | Implemented | `FAILED` status, sanitized `errorMessage`, 400/404/500 API mapping |
-| Tests | Implemented | 270 Vitest tests across 19 backend test files (all passing); project-wide `src/**` coverage ≥ 70% enforced |
-| Frontend UI | Implemented | Jobs list, job detail + Analyze button, results page |
-| Authentication | Implemented | JWT auth with HTTP-only cookie, roles (USER/ADMIN), ownership checks. See [Authentication](#authentication) |
-| Deployment | Planned | No Docker, CI, or hosting configuration |
+Not implemented (do not assume): asynchronous analysis queue/polling, scheduled or real-world job ingestion, vector/RAG memory, extra providers beyond Groq/Gemini (no OpenRouter), frontend automated tests, CSRF tokens, and any deployment configuration (no Docker, CI, or hosting files exist in the repo).
 
 ## Architecture
 
-The system has four main parts that are actually present in the repository:
+Four moving parts, all present in the repository:
 
-- **Backend** — Node.js + TypeScript + Express + Prisma (PostgreSQL). Exposes the jobs and analysis API and runs the in-process agent orchestrator.
-- **Frontend** — Next.js (App Router) + React + Tailwind. Lists jobs, triggers analysis, and renders persisted results.
-- **Worker** — CLI job ingestion worker that reads a mock jobs source, validates it, and writes to the database.
-- **Composition Root** — wires the concrete `GroqClient` into the `LLMProvider` dependency and the PostgreSQL `MemoryStore` into the Writer, both used by the supervisor and agents.
+- **Backend** — Node.js + TypeScript + Express + Prisma (PostgreSQL). Exposes the REST API, owns authentication, and runs the in-process agent orchestrator. The pipeline executes inside the HTTP request.
+- **Frontend** — Next.js (App Router) + React + Tailwind CSS v4. Authenticated pages for jobs, analysis results, profile, and admin; auth-aware sticky navigation.
+- **Worker** — a CLI job-ingestion worker that reads the mock jobs source, validates records, and writes them to the database.
+- **Composition root** — `backend/src/composition/proposalPilot.ts` builds the concrete Groq client (always), the optional Gemini client (when configured), and the PostgreSQL memory store, then injects them into the supervisor.
 
 ```mermaid
 flowchart TB
     subgraph PP["PROPOSALPILOT"]
         Frontend["Web Application<br/>Next.js / React"]
-        API["API Server<br/>Node.js + TypeScript / Express"]
-        Worker["Job Ingestion Worker<br/>CLI, no reasoning"]
+        API["API Server<br/>Express / TypeScript"]
         Supervisor["Supervisor<br/>(deterministic orchestrator)"]
         subgraph Agents["AI Agent Modules"]
-            Research["Research Agent"]
+            Research["Research Agent<br/>(LLM-directed web-search loop)"]
             Portfolio["Portfolio Agent"]
-            Fit["Fit Score Agent (Zod-validated)"]
-            Writer["Writer Agent (Zod-validated)"]
+            Fit["Fit Score Agent"]
+            Writer["Writer Agent"]
         end
         subgraph Memory["Memory"]
-            MemoryStore["MemoryStore interface"]
+            Store["MemoryStore interface"]
             PostgresMemory["PostgresMemoryStore"]
         end
         Database[("PostgreSQL via Prisma")]
     end
-    MockJobs["Mock Jobs API"]
+    Mock["Mock Jobs API (CLI worker)"]
     Search["DuckDuckGo Instant Answer API"]
-    Groq["Groq (groq-sdk)"]
     User["Freelancer"]
-    User -->|"HTTPS"| Frontend
-    Frontend -->|"REST API"| API
+    User -->|HTTPS| Frontend
+    Frontend -->|REST API| API
     API --> Database
     API --> Supervisor
-    Worker --> MockJobs
-    Worker --> Database
     Supervisor --> Research
     Supervisor --> Portfolio
     Research --> Fit
     Portfolio --> Fit
     Fit --> Writer
-    Writer --> MemoryStore
-    MemoryStore --> PostgresMemory
-    PostgresMemory --> Database
     Research --> Search
-    Agents -->|"LLMProvider"| Groq
+    Writer --> Store
+    Store --> PostgresMemory
+    PostgresMemory --> Database
+    Mock --> Database
+    Agents -.->|LLMProvider| Groq["Groq (groq-sdk)"]
+    Writer -.->|secondary LLMProvider (optional)| Gemini["Google Gemini (@google/genai)"]
 ```
-
-Note: the diagram above only shows connections that exist in code. Groq is the single LLM provider; OpenRouter (shown in earlier documentation) is not implemented.
-
-## Agent Workflow / Analysis Lifecycle
-
-### Implemented workflow
-
-`POST /jobs/:id/analyze` currently executes the full pipeline **synchronously within the HTTP request**. The persisted workflow is:
-
-```mermaid
-flowchart TB
-    Start["POST /jobs/:id/analyze  { userId }"] --> Val["validate UUIDs (job + userId)"]
-    Val --> Load["load User + Job (404 if missing)"]
-    Load --> Create["create Analysis (status = RUNNING)"]
-    Create --> S1["Stage 1<br/>Research and Portfolio in parallel (Promise.allSettled)"]
-    S1 --> R["Research Agent<br/>(web search + LLM)"]
-    S1 --> P["Portfolio Agent<br/>(portfolio + skills + LLM)"]
-    R --> Join{"wait for BOTH"}
-    P --> Join
-    Join -->|"either fails"| Fail["Analysis = FAILED"]
-    Join --> Persist1["persist Research + validated Portfolio Matches"]
-    Persist1 --> S2["Stage 2<br/>Fit Score Agent"]
-    S2 --> Persist2["persist FitAssessment"]
-    Persist2 --> Check{"score >= 70?"}
-    Check -->|"yes"| S3["Stage 3<br/>Writer Agent"]
-    S3 --> Persist3["persist Proposal"]
-    Check -->|"no"| Skip["skip Writer (logged)"]
-    Persist3 --> Complete["Analysis = COMPLETED"]
-    Skip --> Complete
-    Fail --> Done["return summary to client"]
-    Complete --> Done
-```
-
-Key rules, all implemented in `backend/src/agents/supervisor.ts`:
-
-- Research and Portfolio are independent and run **in parallel**.
-- Fit Score waits for **both** Research and Portfolio.
-- Writer waits for Fit Score and runs only when `score >= 70`.
-- The supervisor is a deterministic orchestrator; all domain reasoning happens inside the agents' LLM calls.
-- Any stage failure marks the `Analysis` as `FAILED` with a sanitized `errorMessage` (no stack traces, secrets, or provider connection details).
-
-### Genuinely agentic Research Agent
-
-Within stage 1, the Research Agent (`backend/src/agents/researchAgent.ts`) is a bounded LLM-directed tool loop rather than a fixed query sequence:
-
-```mermaid
-flowchart TD
-    Start["Initial observation: Job (title, description, clientName)"] --> Decide{"LLM decides next action<br/>(Zod-validated discriminated union)"}
-    Decide -->|"SEARCH_WEB { query, reason }"| Act["Act: call webSearch tool"]
-    Act --> Observe["Observe: append results / failure to working context"]
-    Observe --> Decide
-    Decide -->|"FINISH { reason }"| Synth["Synthesize final { summary, sources[] } from observations"]
-    Synth --> Validate["Validate via ResearchOutputSchema (strict)"]
-    Validate --> Out["Return ResearchOutput (unchanged contract)"]
-    Limit{"iteration >= maxIterations (default 5)?"}
-    Act -.-> Limit
-    Limit -->|"yes, has observations"| Synth
-    Limit -->|"yes, no observations"| Err["throw clear error"]
-```
-
-1. The agent **observes** the Job plus any accumulated web-search results.
-2. It **reasons**: each turn it asks the LLM what to do next and validates the structured decision.
-3. On `SEARCH_WEB` it **acts** by calling the (injectable) `webSearch` tool with an LLM-generated query, then **observes** the result and loops.
-4. On `FINISH` it stops and the LLM synthesizes the final research output.
-5. The loop is **bounded** by `maxIterations` (default 5), a max query length (300 chars), empty-query rejection, invalid-decision rejection, and web-search-failure handling — preventing infinite SEARCH_WEB loops.
-
-This makes the Research agent's internal search planning genuinely agentic (LLM-directed decisions, tool invocation, iteration, and stopping). It does **not** make the whole ProposalPilot workflow an autonomous multi-agent system: the supervisor remains a deterministic orchestrator, and the portfolio/fit-score/writer stages are unchanged single-shot LLM calls.
-
-### Memory
-
-ProposalPilot includes a **reusable persistent memory layer** for stable user preferences and proposal-writing context. This is distinct from the per-analysis workflow rows (`Research`, `FitAssessment`, `Proposal`, matches) that are persisted for history but never re-read as agent input.
-
-**What is stored.** A `UserMemory` row is a key/value preference owned by a user, with `createdAt`/`updatedAt`. A `@@unique([userId, key])` constraint keeps one value per key per user, so preferences are updated in place rather than accumulated. Example:
-
-```text
-User A:
-  tone    = "professional but friendly"
-  length  = "concise"
-  honesty = "do not exaggerate my experience"
-```
-
-Arbitrary previous proposals are **not** auto-stored as memory — only explicitly set stable preferences are retained.
-
-**Dependency direction** (constructor injection from the composition root):
-
-```text
-Writer Agent
-  ├── LLMProvider        (generate proposals)
-  └── MemoryStore        (retrieve user preferences)
-             ↑
-MemoryStore interface (src/memory/types.ts)
-             ↑
-PostgresMemoryStore (src/memory/PostgresMemoryStore.ts)
-             ↑
-PostgreSQL via Prisma (UserMemory table)
-```
-
-The Writer depends only on the `MemoryStore` interface — it contains no Prisma-specific memory logic. The composition root builds `createPostgresMemoryStore()` and injects it into `createProposalPilot({ llm, memory })`, which passes it to `createWriterAgent({ llm, memory })`.
-
-**When memory is retrieved.** Immediately before proposal generation: after Fit Score completes and fit score ≥ 70, the Writer reads `getAllForUser(userId)` and formats the items into the prompt as a `USER PROPOSAL PREFERENCES` block. The prompt instructs the LLM to honor the preferences **unless they conflict with the job requirements or verified portfolio information** — memory never overrides factual evidence.
-
-```mermaid
-flowchart LR
-    Analysis["Analysis(userId)"] --> Retrieve["Retrieve User Memory<br/>(getAllForUser)"]
-    Retrieve --> Format["Format as USER PROPOSAL PREFERENCES"]
-    Format --> Writer["Writer Prompt"]
-    Writer --> LLM["LLM"]
-    LLM --> Proposal["Proposal"]
-```
-
-**Where memory enters the workflow** (deterministic supervisor orchestrates; memory is scoped to the current user):
-
-```text
-Research (parallel) ──┐
-                      ├── Fit Score ── retrieve memory ── Writer ── persist Proposal
-Portfolio (parallel) ─┘
-```
-
-**How memory is managed.** User-facing preference endpoints are exposed:
-
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/users/:id/memory` | List all memory for a user |
-| `PUT` | `/users/:id/memory/:key` | Create or update a preference `{ "value": "..." }` |
-| `DELETE` | `/users/:id/memory/:key` | Delete a preference |
-
-All endpoints validate the `userId` as a UUID and 404 if the user does not exist. No frontend UI was added; the API is the management surface.
-
-### Target Workflow / Work in Progress
-
-The current pipeline runs synchronously inside the request, so `RUNNING` is a transient database state that clients normally never observe in the response. A natural follow-up is to make analysis asynchronous (queue + polling), which the UI already partially anticipates (`ResultsContent` renders a `RUNNING` state). This is future work, not yet implemented.
-
-## LLM Architecture
-
-The provider layer follows a composition-root pattern. Agents depend only on the provider-neutral interface; the concrete provider is created and injected by the composition root.
-
-```text
-Agents → LLMProvider ← GroqClient
-                     ↑
-              Composition Root
-```
-
-- `LLMProvider` (`backend/src/llm/types.ts`) is the provider-neutral contract (`generate<T>(prompt)`).
-- `GroqClient` (`backend/src/llm/GroqClient.ts`) implements `LLMProvider` using the official `groq-sdk`. It makes real API calls (`chat.completions.create`), defaults to `llama-3.3-70b-versatile`, uses a 30s timeout and `maxRetries: 0`, and wraps provider errors without leaking the response.
-- The composition root (`backend/src/composition/proposalPilot.ts`) builds `createGroqClientFromEnv()` and `createPostgresMemoryStore()`, passes both into `createProposalPilot({ llm, memory })`.
-- Agents receive the provider via constructor (`createResearchAgent({ llm })`, etc.) and never import `GroqClient` directly. Tests assert this (see `writerAgent.test.ts`).
-
-Groq is the only provider implementation. There is no second LLM provider and no routing logic.
-
-## Database Architecture
-
-All entities are defined in `backend/prisma/schema.prisma` (PostgreSQL):
-
-- **User** — a freelancer. Has skills and portfolio projects. The pipeline validates the user is real before creating an analysis.
-- **Skill** — a named skill owned by a user (`userId` FK).
-- **PortfolioProject** — a project owned by a user (`userId` FK), with title, description, and URL. Used by the Portfolio Agent and referenced by matches.
-- **Job** — an ingested job posting (title, description, clientName, source). Declares `@@unique([title, clientName])` in the schema.
-- **Analysis** — one pipeline run for a `(user, job)` pair. Holds `status` (`RUNNING` / `COMPLETED` / `FAILED`) and an optional `errorMessage`.
-- **Research** — one-to-one with `Analysis`; holds a summary and a JSON list of sources.
-- **AnalysisPortfolioMatch** — join table from `Analysis` to `PortfolioProject`, with a `relevanceReason`.
-- **FitAssessment** — one-to-one with `Analysis`; numeric score, recommendation, and JSON lists of strengths and gaps.
-- **Proposal** — one-to-one with `Analysis`; the generated proposal text.
-- **UserMemory** — reusable key/value preferences owned by a user (`userId` FK), with a `@@unique([userId, key])` constraint so each preference updates in place. This is the AI memory store (distinct from per-analysis persistence).
-
-Three migrations exist: the initial schema, `add_analysis_error_message` (adds `Analysis.errorMessage`), and `add_user_memory` (adds the `UserMemory` table).
-
-**Persistence vs. AI memory.** The `Analysis`/`Research`/`FitAssessment`/`Proposal`/`AnalysisPortfolioMatch` rows are workflow persistence: they record the outcome of a single run and are never re-read as agent context. `UserMemory` is the only store that is intentionally **retrieved and injected** into an LLM stage (the Writer) on later runs — that is what makes it reusable agent memory rather than history.
-
-### Known discrepancies
-
-- The `Job` model in `schema.prisma` declares `@@unique([title, clientName])`, but the initial migration SQL (`20260825075751_init`) does not create that unique index. The ingestion worker treats Prisma error `P2002` as a duplicate and relies on this constraint; the constraint must be applied to the live database (e.g. a Prisma drift-correcting migration) for that dedupe behavior to hold.
-
-## Technology Stack
-
-Dependencies verified in the repository:
-
-- **Backend** — Node.js, TypeScript, Express 4, Prisma Client 5 / PostgreSQL, Zod 3, `groq-sdk`, `express-rate-limit`, `cors`, `dotenv`, `uuid`. Tooling: `tsx`, Vitest.
-- **Frontend** — Next.js 16 (App Router), React 19, TypeScript 5, Tailwind CSS 4. No `next.config` file (stock configuration).
 
 ## Project Structure
 
+```text
+proposalpilot/
+├── backend/
+│   ├── src/
+│   │   ├── agents/          supervisor + research/portfolio/fit-score/writer agents
+│   │   ├── auth/            controller, middleware, schema, token service, routes
+│   │   ├── composition/     proposalPilot.ts (composition root)
+│   │   ├── config/env.ts    environment loading + required-var checks
+│   │   ├── controllers/     analysis, jobs, admin, memory, profile
+│   │   ├── llm/             LLMProvider types, GroqClient, GeminiClient, retry, logger
+│   │   ├── memory/          MemoryStore interface, PostgresMemoryStore, prompt formatting
+│   │   ├── middleware/      errorHandler, notFound, rateLimiter
+│   │   ├── routes/          jobs, analysis, profile, users, admin
+│   │   ├── services/        jobs.service, memory.service
+│   │   ├── tools/           webSearch.ts (DuckDuckGo)
+│   │   ├── workers/         jobInestionWorker + mockJobsApi
+│   │   ├── index.ts         server bootstrap
+│   │   └── app.ts           Express app (no listen)
+│   ├── prisma/              schema.prisma + migrations
+│   ├── tests/               23 Vitest test files
+│   └── package.json
+├── frontend/
+│   ├── src/
+│   │   ├── app/             /, /login, /register, /jobs, /jobs/[id], /jobs/[id]/results, /profile, /admin
+│   │   ├── components/      Navbar, Protected, AnalyzeButton, ResultsContent, FitScoreCard,
+│   │   │                     ResearchSection, PortfolioMatchesSection, ProposalCard, ProposalSection,
+│   │   │                     SkillsSection, PortfolioSection
+│   │   └── lib/             api.ts (API client), auth-context.tsx, types.ts, proposalErrors.ts
+│   └── package.json
+├── README.md
+└── prompts.md
 ```
-backend/
-  src/
-    app.ts                Express app (no listen)
-    index.ts              server bootstrap (loads dotenv)
-    config/env.ts         env validation (JWT_SECRET required)
-    auth/                 auth module (controller, middleware, schema, token service, routes)
-    routes/               jobs, admin, profile routers
-    controllers/          jobs, profile, admin controllers
-    services/             jobs service (Prisma)
-    agents/               supervisor + research/portfolio/fit-score/writer agents
-    llm/                  LLMProvider types, GroqClient, logger, retry helper (used by GroqClient)
-    composition/          proposalPilot (composition root)
-    tools/webSearch.ts    DuckDuckGo Instant Answer wrapper
-    workers/              job ingestion worker + mock jobs API
-    lib/prisma.ts         Prisma singleton
-    middleware/           errorHandler, notFound, rateLimiter
-  prisma/schema.prisma    data model + migrations (User role/passwordHash)
-  tests/                  23 Vitest test files
 
-frontend/
-  src/
-    app/                  login, register, admin, jobs, profile pages
-    components/           Navbar, Protected, AnalyzeButton, ResultsContent, FitScoreCard,
-                          ResearchSection, PortfolioMatchesSection, ProposalSection, SkillsSection, PortfolioSection
-    lib/api.ts            backend API client (credentials: include)
-    lib/auth-context.tsx  AuthProvider + useAuth
-    lib/types.ts          response types
+## Tech Stack
+
+| Layer | Technologies |
+|---|---|
+| Frontend | Next.js 16 (App Router), React 19, TypeScript 5, Tailwind CSS 4, ESLint 9 |
+| Backend | Node.js, TypeScript, Express 4, Prisma Client 5, Zod 3, `jsonwebtoken`, `bcryptjs`, `express-rate-limit`, `cors`, `cookie-parser`, `dotenv`, `uuid` |
+| Database | PostgreSQL (Prisma ORM) |
+| AI / LLM | `groq-sdk` (primary), `@google/genai` (optional secondary), Zod-validated structured outputs, DuckDuckGo Instant Answer (web search) |
+| Testing | Vitest 4 + `@vitest/coverage-v8` |
+| Tooling | `tsx` (backend dev runner), `npm` (both apps) |
+
+There is no root-level `package.json`; the backend and frontend are independent npm projects.
+
+## Prerequisites
+
+- **Node.js 20 or newer** and `npm`.
+- **PostgreSQL** running locally (the repo has no Docker configuration). Prisma uses `DATABASE_URL`.
+- A **Groq API key** (https://console.groq.com) — the primary LLM provider. The backend throws at startup without it.
+- Optional: a **Google Gemini API key** (https://aistudio.google.com) to enable the second writer provider.
+
+## Environment Variables
+
+### Backend (`backend/.env`, see `backend/.env.example`)
+
+| Variable | Required | Description | Example |
+|---|---|---|---|
+| `DATABASE_URL` | **Yes** | PostgreSQL connection string (Prisma + app). Server throws if missing. | `postgresql://postgres:postgres@localhost:5432/proposalpilot?schema=public` |
+| `GROQ_API_KEY` | **Yes** | Groq API key used by the primary LLM client. Backend throws without it. | `gsk_...` |
+| `JWT_SECRET` | **Yes** | Secret used to sign authentication JWTs. Server throws if missing. | `a-long-random-string` |
+| `JWT_EXPIRES_IN` | No | JWT lifetime (default `24h`). | `24h` |
+| `PORT` | No | Backend HTTP port (default `3000`). | `3000` |
+| `GROQ_MODEL` | No | Groq model (default `llama-3.3-70b-versatile`). | `llama-3.3-70b-versatile` |
+| `GEMINI_API_KEY` | No | Enables the optional second Writer pass via Gemini. | `AIza...` |
+| `GEMINI_MODEL` | No | Gemini model (default `gemini-3.6-flash`). A deprecated `gemini-2.5-flash` value is auto-mapped with a warning. | `gemini-3.6-flash` |
+| `RATE_LIMIT_WINDOW_MS` | No | Rate-limit window for `POST /jobs/:id/analyze` (default `60000`). | `60000` |
+| `RATE_LIMIT_MAX` | No | Max analyzed requests per window (default `10`). | `10` |
+| `FRONTEND_URL` | No | Allowed CORS origin for the frontend (default `http://localhost:3001`). Must match where the Next.js dev server runs. | `http://localhost:3001` |
+| `NODE_ENV` | No | `production` switches the auth cookie to `Secure` + `SameSite=None` (default `development`). | `development` |
+
+### Frontend (`frontend/.env.local`, see `frontend/.env.example`)
+
+| Variable | Required | Description | Example |
+|---|---|---|---|
+| `NEXT_PUBLIC_API_URL` | No | Base URL of the backend API (default `http://localhost:3000`). | `http://localhost:3000` |
+
+## Local Development Setup
+
+A developer who has never run this project before can follow these steps end to end.
+
+### Step 1 — Clone the repository
+
+```bash
+git clone <repository-url> proposalpilot
+cd proposalpilot
 ```
 
-## Setup
-
-Prerequisites: Node.js (compatible with the `package.json` engines), a running PostgreSQL instance with a `DATABASE_URL`.
-
-### Backend environment variables
-
-Verified from `backend/src/config/env.ts`, `backend/src/llm/GroqClient.ts`, and `backend/.env.example`:
-
-- `DATABASE_URL` — **required**; Postgres connection string used by Prisma and the backend.
-- `GROQ_API_KEY` — **required** to construct the `GroqClient`. This is a real key for actual LLM calls; there is no stub fallback.
-- `JWT_SECRET` — **required**; secret used to sign authentication JWTs. `env.ts` throws at startup if it is missing.
-- `JWT_EXPIRES_IN` — optional; token lifetime, default `7d`.
-- `FRONTEND_URL` — optional; allowed CORS origin. Defaults to `http://localhost:3001`. Must allow `credentials: true`.
-- `NODE_ENV` — optional; `production` switches the auth cookie to `secure` + `sameSite: none`. Defaults to `development` (`sameSite: lax`).
-- `GROQ_MODEL` — optional; default `llama-3.3-70b-versatile`.
-- `PORT` — optional; default `3000`.
-- `RATE_LIMIT_WINDOW_MS` — optional; default `60000`.
-- `RATE_LIMIT_MAX` — optional; default `10`.
-
-### Frontend environment variables
-
-Verified from `frontend/src/lib/api.ts` and `frontend/.env.example`:
-
-- `NEXT_PUBLIC_API_URL` — base URL of the backend; the code defaults to `http://localhost:3000`.
-
-### Run backend (development)
+### Step 2 — Install dependencies
 
 ```bash
 cd backend
-export DATABASE_URL='postgresql://postgres:postgres@localhost:5432/proposalpilot?schema=public'
-export GROQ_API_KEY='<real groq key>'
 npm install
-npx prisma migrate dev    # apply migrations (see known discrepancy for Job unique index)
-npm run dev
+
+cd ../frontend
+npm install
 ```
 
-### Seed the database
+There is no root `package.json` — install inside each app separately.
 
-Jobs are seeded by the ingestion worker:
+### Step 3 — Configure environment variables
+
+Create the backend config from the example:
 
 ```bash
 cd backend
-npm run ingest:jobs        # reads mock jobs, validates, inserts (dedupes on P2002)
-npm run print:jobs         # prints persisted jobs
+cp .env.example .env
 ```
 
-The system also needs at least one `User`, plus optional `Skill` and `PortfolioProject` rows, because analysis validates the user and portfolio matching draws on those tables. There is no seeding script for user/portfolio data yet; insert them manually (or via `prisma`/SQL) before running an analysis.
+Edit `backend/.env` and fill in at minimum:
 
-### Run the pipeline directly (CLI)
+- `DATABASE_URL` — your local PostgreSQL connection string.
+- `GROQ_API_KEY` — a real key from https://console.groq.com.
+- `JWT_SECRET` — any strong random string.
+
+Leave the Gemini variables empty unless you want the second provider. Keep `FRONTEND_URL=http://localhost:3001` and `PORT=3000`.
+
+Create the frontend config:
+
+```bash
+cd ../frontend
+cp .env.example .env.local
+```
+
+`NEXT_PUBLIC_API_URL` defaults to `http://localhost:3000`, which matches the backend, so no edit is normally required.
+
+> Never commit `.env` / `.env.local` files — the repo's `.gitignore` excludes them.
+
+### Step 4 — Start PostgreSQL
+
+There is no Docker configuration in the repo, so run PostgreSQL yourself. For example, with Docker:
+
+```bash
+docker run -d --name proposalpilot-postgres \
+  -e POSTGRES_PASSWORD=postgres \
+  -e POSTGRES_DB=proposalpilot \
+  -p 5432:5432 \
+  postgres:16
+```
+
+Or use a locally installed PostgreSQL. Verify it is reachable:
+
+```bash
+pg_isready -h localhost -p 5432
+```
+
+### Step 5 — Apply the Prisma schema and generate the client
 
 ```bash
 cd backend
-npm run run:proposal -- <jobId> <userId>
+npx prisma migrate dev     # applies existing migrations and regenerates the client
+npx prisma generate        # safe to run on its own if the client is out of date
 ```
 
-This runs the supervisor outside HTTP with the given job/user IDs. It is not a UUID-validated API route; pass real IDs. The CLI defaults (`mock-job-1`, a zero UUID) resolve to no user and return `User not found` (the supervisor validates the user before the job).
+Migrations are already committed under `backend/prisma/migrations/`. `npx prisma migrate dev` brings a fresh database to the latest schema. To apply migrations without opening an interactive session (e.g. on a shared DB), use `npx prisma migrate deploy` followed by `npx prisma generate`.
 
-### Run the frontend (development)
+### Step 6 — Start the backend
+
+```bash
+cd backend
+npm run dev                # tsx watch src/index.ts
+```
+
+The backend listens on `http://localhost:3000` (or `$PORT`). Success prints `Backend listening on port 3000`.
+
+### Step 7 — Start the frontend
+
+Next.js defaults to port `3000` too, but the backend already occupies it and the backend's CORS origin is `http://localhost:3001`. Run the frontend on `3001`:
 
 ```bash
 cd frontend
-export NEXT_PUBLIC_API_URL='http://localhost:3000'
-npm install
-npm run dev
+npm run dev -- -p 3001
 ```
 
-The frontend runs on port `3001` (see `next.config` / `frontend` `package.json` `dev` script), while the backend runs on port `3000` — hence the cross-origin setup with `FRONTEND_URL` and `credentials: true`.
+The frontend is then at `http://localhost:3001`. (If you prefer another port, set `FRONTEND_URL` in `backend/.env` and `NEXT_PUBLIC_API_URL` in `frontend/.env.local` to match.)
 
-## Authentication
+### Step 8 — Verify the backend
 
-ProposalPilot uses JWT-based authentication with an **HTTP-only cookie** (no `localStorage`). See [Security Model](#security-model) for details on cookies and CSRF.
+```bash
+curl http://localhost:3000/health
+# {"status":"ok"}
+```
 
-### Backend auth module
+### Step 9 — Verify the frontend
 
-- `POST /auth/register` — create an account. Accepts `{ name, email, password }`. `email` is normalized to lowercase and must be unique. `role` always defaults to `USER` server-side; it can never be set via public registration. Returns `409` on duplicate email.
-- `POST /auth/login` — verify credentials (using `bcryptjs` password hashing), sign a JWT, and set the `auth_token` HTTP-only cookie. Returns `200` with the user, or `401` on invalid credentials.
-- `POST /auth/logout` — clears the `auth_token` cookie.
-- `GET /auth/me` — returns the currently authenticated user (`req.user` from the JWT) or `401` if there is no valid session.
+Open `http://localhost:3001`. You should be redirected to the login page (the app requires authentication for all pages except login/register).
 
-### Roles and ownership
+### Step 10 — Run the application workflow
 
-- `Role` enum: `USER` / `ADMIN`. `role` defaults to `USER` on registration.
-- `authenticate` middleware reads the `auth_token` cookie, verifies the JWT, and populates `req.user` (`{ userId, role }`). 
-- `authorizeRoles("ADMIN")` restricts a route to admins. Admin-only job CRUD lives under `/admin/jobs` (create/update/delete).
-- The server derives identity **exclusively** from `req.user` (the verified JWT) — the client never supplies a `userId` for protected operations, and ownership checks return `403` when a user tries to read/write another user's skills, portfolio, memory, analyses, or proposals.
-- Profile endpoints are available as `/profile/me/*` (authenticated) and legacy `/profile/:id/*` (ownership-checked). Owned-memory endpoints similarly support `/users/me/memory/*`.
-- Analysis and results (`/jobs/:id/analyze`, `/jobs/:id/analysis`) require authentication and are scoped to the calling user.
+1. **Create an account** at `http://localhost:3001/register` (name, email, password ≥ 8 chars). All registered users get the `USER` role.
+2. **Seed jobs** if the list is empty:
 
-### API
+   ```bash
+   cd backend
+   npm run ingest:jobs      # inserts the 11 mock jobs (dedupes on title+client)
+   npm run print:jobs       # optional: show persisted jobs
+   ```
+
+3. **Add profile data**: open Profile (`http://localhost:3001/profile`) and add skills and portfolio projects. Without skills/projects the pipeline still runs, but portfolio matching and fit scoring have less to work with.
+4. **Browse jobs**: open `http://localhost:3001/jobs`, pick a job.
+5. **Start an analysis**: click **Analyze Job**. The request is synchronous, so the page navigates to the results when it completes (typically tens of seconds with real LLM calls).
+6. **Inspect results**: fit score with strengths/gaps, portfolio matches, research (with sources), and proposal cards. If Gemini is configured you will see two proposal cards (one per provider); otherwise one. Each card shows its provider, model, and a `Completed`/`Failed` badge.
+7. **Admin**: admins get an extra *Admin* nav link for creating/editing/deleting jobs. Registration always creates `USER`; promote a user with SQL (`UPDATE "User" SET role='ADMIN' WHERE email='...';`) if you need admin access in local development.
+
+## API
+
+All routes are mounted in `backend/src/app.ts`. Authentication uses an HTTP-only `auth_token` cookie; protected routes return `401` without it and `403` for insufficient role or non-owned resources. JSON error bodies use `{ "error": "..." }`.
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| `GET` | `/health` | public | Basic health check |
-| `POST` | `/auth/register` | public | Create account (always `USER`) |
-| `POST` | `/auth/login` | public | Sign in, set cookie |
-| `POST` | `/auth/logout` | public | Clear cookie |
-| `GET` | `/auth/me` | **auth** | Current user |
-| `GET` | `/jobs` | public | List all jobs |
-| `GET` | `/jobs/:id` | public | Fetch a job by UUID |
-| `GET` | `/jobs/:id/analysis` | **auth** | Latest analysis for the calling user |
-| `POST` | `/jobs/:id/analyze` | **auth** | Run the pipeline for the calling user |
-| `GET` | `/profile/me` | **auth** | Current user profile |
-| `GET/PUT/DELETE` | `/profile/me/skills` | **auth** | Current user skills |
-| `GET/PUT/DELETE` | `/profile/me/portfolio` | **auth** | Current user portfolio |
-| `GET/PUT/DELETE` | `/users/me/memory/...` | **auth** | Current user preferences |
-| `POST/PUT/DELETE` | `/admin/jobs[/:id]` | **admin** | Create/update/delete jobs |
-| `GET` | `/profile/:id/*`, `/users/:id/memory/*` | **auth** | Legacy ownership-checked routes |
+| `GET` | `/health` | public | Liveness check → `{ "status": "ok" }` |
+| `POST` | `/auth/register` | public | Create account. Body `{ name, email, password }`. Always `USER`. → `201` user or `409` duplicate email |
+| `POST` | `/auth/login` | public | Sign in. Body `{ email, password }`. Sets cookie. → `200` user or `401` |
+| `POST` | `/auth/logout` | public | Clear the auth cookie → `200` |
+| `GET` | `/auth/me` | auth | Current user (`req.user.userId` from JWT) |
+| `GET` | `/jobs` | public | Paginated job list. Query `page` (≥1), `limit` (1–50, default 10) |
+| `GET` | `/jobs/:id` | public | Job by UUID → `400` invalid id, `404` missing |
+| `GET` | `/jobs/:id/analysis` | auth | Latest analysis for the calling user on this job (research, fitAssessment, proposals, matches) |
+| `POST` | `/jobs/:id/analyze` | auth + rate-limited | Run the pipeline. → `200 { analysisId, status: "COMPLETED" }` or `500 { analysisId, status: "FAILED", error }` |
+| `GET` / `POST` | `/profile/me/skills` | auth | List / create a skill (`{ name }`) |
+| `DELETE` | `/profile/me/skills/:skillId` | auth | Delete a skill |
+| `GET` / `POST` | `/profile/me/portfolio-projects` | auth | List / create a project (`{ title, description?, url? }`) |
+| `PUT` / `DELETE` | `/profile/me/portfolio-projects/:projectId` | auth | Update / delete a project |
+| `GET` | `/users/me/memory` | auth | List the user's memory preferences |
+| `PUT` | `/users/me/memory/:key` | auth | Create/update a preference. Body `{ value }` (1–2000 chars); key ≤ 100 chars |
+| `DELETE` | `/users/me/memory/:key` | auth | Delete a preference |
+| `POST` | `/admin/jobs` | admin | Create a job. Body `{ title, description, clientName, source }` |
+| `PUT` | `/admin/jobs/:id` | admin | Partial update of a job |
+| `DELETE` | `/admin/jobs/:id` | admin | Delete a job → `204` |
 
-> The `/jobs/:id/analyze` request body no longer carries `userId`. Identity comes from the cookie.
+Legacy ownership-checked variants `/profile/:id/skills`, `/profile/:id/portfolio-projects`, and `/users/:id/memory` remain for backward compatibility. The acting identity always comes from the verified JWT, never from `:id` — `:id` is only a target for ownership checks (`403` if it does not match the caller).
 
-### Security model
+### Pagination (`GET /jobs`)
 
-- **JWT in an HTTP-only cookie.** The backend signs the JWT and returns it via a `Set-Cookie: auth_token=...` that is `HttpOnly` (inaccessible to JS), scoped to the API origin. On the frontend, the API client always sends `credentials: 'include'` so the cookie is presented on every request. Nothing is stored in `localStorage`, reducing XSS-driven token exfiltration.
-- **Password hashing.** Passwords are hashed with `bcryptjs` and stored as `User.passwordHash`; plaintext is never stored or logged, and the field is never leaked via `/auth/me` or other user responses.
-- **No client-supplied identity.** Protected operations use `req.user.userId` from the verified JWT only. A `userId` in the request body/path is treated as a target for ownership checking, never as the acting identity.
-- **Role enforcement.** Admin job CRUD is gated by `authorizeRoles("ADMIN")`; public registration can only ever create `USER` roles.
-- **Error sanitization.** The error handler returns sanitized 400/404/500 responses and never exposes stack traces, JWT secrets, or provider details.
-- **CSRF decision.** No dedicated CSRF token is implemented. The defense-in-depth posture is: (1) the auth cookie uses `SameSite=Lax` (dev) / `SameSite=None; Secure` (prod), which blocks most cross-site request forgery on state-changing routes, and (2) CORS is restricted to `FRONTEND_URL` with `credentials: true`, so cross-origin authenticated calls are rejected by the browser unless the origin is explicitly allowed. If the app later needs to support a broader set of sites or non-browser clients, an explicit CSRF token (e.g. double-submit cookie) should be added.
+```json
+{
+  "jobs": [ { "id": "...", "title": "...", "description": "...", "clientName": "...", "source": "..." } ],
+  "total": 11,
+  "page": 1,
+  "totalPages": 2
+}
+```
 
-## Development and Testing
+`limit` is clamped to `MAX_LIMIT = 50`; non-numeric or out-of-range `page`/`limit` return `400`.
 
-Backend scripts (from `backend/package.json`):
+### Analysis results (`GET /jobs/:id/analysis`)
 
-- `npm run dev` — `tsx watch src/index.ts`
-- `npm run build` — `tsc -p .`
-- `npm start` — `node dist/index.js`
-- `npm test` — `vitest run`
-- `npm run test:watch` — `vitest`
-- `npm run ingest:jobs`, `npm run print:jobs`, `npm run run:proposal`
+The response includes the `analysis` with nested `research`, `fitAssessment`, `analysisMatches` (each with its `portfolioProject`), and `proposals`. Each proposal is provider-scoped:
 
-Frontend scripts (from `frontend/package.json`):
+```json
+{
+  "id": "...",
+  "analysisId": "...",
+  "status": "COMPLETED",
+  "research": { "summary": "...", "sources": [ { "title": "...", "url": "...", "snippet": "..." } ] },
+  "fitAssessment": { "score": 82, "recommendation": "...", "strengths": ["..."], "gaps": ["..."] },
+  "proposals": [
+    { "provider": "groq", "model": "llama-3.3-70b-versatile", "content": "...", "status": "COMPLETED", "errorMessage": null },
+    { "provider": "gemini", "model": "gemini-3.6-flash", "content": "", "status": "FAILED", "errorMessage": "Provider error: ..." }
+  ]
+}
+```
 
-- `npm run dev`, `npm run build`, `npm start`, `npm run lint`
+A compatibility `proposal` field (first proposal) is included alongside `proposals` for older clients.
 
-Test coverage (verified, `npm test`): **23 test files, 303 tests, all passing**. This includes `src/auth/**` and security/ownership coverage in `auth.controller.test.ts` (no plaintext password storage, no self-`ADMIN`, 401/403 enforcement, ownership isolation, cookie lifecycle). The memory module and Writer hit 100% statement/line/function coverage in `src/memory/**` and `src/agents/writerAgent.ts`.
+## AI / Agent Workflow
 
-The frontend has a lint pass but no automated tests yet.
+The **Supervisor** (`backend/src/agents/supervisor.ts`) is a deterministic orchestrator. All domain reasoning happens inside agent LLM calls. Every agent output is validated against a strict Zod schema before it is persisted.
 
-## Project Roadmap
+**Execution order:**
 
-### Current — finishing the core feature (Week 6 branch)
+1. **Stage 1 — Research + Portfolio (concurrent).** `Promise.allSettled` starts both agents together. If either rejects, the analysis is marked `FAILED` with a sanitized message (e.g. `Research stage failed; Portfolio matching failed`).
+2. **Stage 2 — Fit Score.** Runs only after both Stage-1 agents settle successfully; it consumes job, skills, research, and portfolio matches. Result is persisted as a `FitAssessment`.
+3. **Stage 3 — Writer (conditional).** Runs only when `fitScore >= 70`. Otherwise it is skipped and the analysis still completes.
+4. The analysis is marked `COMPLETED`.
 
-- Resolve the `Job` unique-index drift between `schema.prisma` and the applied migration.
-- Decide the synchronous analyze endpoint's fate: move to an async job with polling (the UI already renders a `RUNNING` state).
-- Add a seeding script for a demo `User` + skills + portfolio projects so the flow runs out of the box.
+### Supervisor
 
-### Week 7 planned work
+- Responsibility: validate user + job exist, create the `Analysis(RUNNING)`, orchestrate the stages, persist every stage's output, and return a `FinalResult`.
+- Concurrency: launches Research and Portfolio in parallel and joins both before continuing.
+- Gating: skips the Writer when the fit score `< 70`.
+- Failure: any analysis-level failure sets `status = FAILED` with a sanitized `errorMessage` (`safeErrorMessage` hides stack traces, keys, and `ECONNREFUSED`/`GROQ` strings).
 
-- Second LLM provider (e.g. OpenRouter) behind `LLMProvider` and explicit provider selection/routing (multi-model routing).
-- Agent tools/skills: add reusable tool abstractions (the unused generic `createAgent` runner was removed in the P0 hardening phase).
-- Agent memory layer across analysis runs.
+### Research Agent
 
-### Finalization
+- Responsibility: produce a research summary for a job, using real web search to gather context.
+- Inputs: `{ job: { id, title, description, clientName } }`.
+- Behavior: a bounded **Observe → Reason → Decide → Act** loop (default `maxIterations = 5`). Each turn the LLM returns a Zod-validated decision — `{ action: "SEARCH_WEB", query, reason }` or `{ action: "FINISH", reason }`. On `SEARCH_WEB` it runs the DuckDuckGo `webSearch` tool with the LLM-chosen query, records results (or the failure message) as observations, and loops. On `FINISH` (or max iterations) it asks the LLM to synthesize `{ summary, sources[] }`.
+- Output: `ResearchOutput` = `{ summary: string, sources: [{ title, url, snippet? }] }`.
+- Validation: `ResearchActionSchema` (discriminated union) and `ResearchOutputSchema`, both `.strict()`.
+- Fallback: a failed web search is recorded as an observation and the agent continues rather than aborting; hitting the iteration cap with gathered observations still synthesizes.
+- Tools: `webSearch` (DuckDuckGo Instant Answer) — injectable for tests.
+- Memory: none.
+- Downstream: Fit Score Agent and Writer (via the persisted research row).
 
-- Real-world job ingestion source and scheduled runs.
-- Frontend tests and E2E coverage.
-- Deployment: Docker, CI, and hosting configuration (none exist today).
-- Consider an explicit CSRF token if a broader set of origins/clients becomes supported (see [Security model](#security-model)).
+### Portfolio Agent
 
-## Known Discrepancies
+- Responsibility: choose which of the user's portfolio projects are relevant to the job.
+- Inputs: `{ job, portfolioProjects[], skills? }`.
+- Behavior: a candidate search (by default all of the user's projects) narrows the list; the LLM then picks genuinely relevant projects and explains why.
+- Output: `{ matches: [{ portfolioProjectId, relevanceReason }] }` (may be empty).
+- Validation: `PortfolioOutputSchema` (`.strict()`). The supervisor re-validates every match against the user's real project IDs before persisting.
+- Memory: none.
+- Downstream: Fit Score Agent, and the matches are persisted as `AnalysisPortfolioMatch` rows.
 
-- `Job @@unique([title, clientName])` (schema) is missing from the initial migration; see [Database Architecture](#database-architecture).
+### Fit Score Agent
+
+- Responsibility: score how well the freelancer fits the job and summarize strengths/gaps.
+- Inputs: `{ job, skills?, research, portfolio }`.
+- Output: `FitScoreOutput` = `{ score: 0–100, recommendation, strengths[], gaps[] }`.
+- Validation: `FitScoreOutputSchema` (`.strict()`, integer score within 0–100, non-empty strengths/gaps).
+- Memory: none.
+- Downstream: Writer (gating condition `score >= 70`) and the `FitAssessment` row rendered in the UI.
+
+### Writer Agent
+
+- Responsibility: draft a tailored freelance proposal.
+- Inputs: `{ userId, job, research, portfolio, fitScore, userMemory? }` — the supervisor builds **one shared context** after Fit Score, so every provider sees identical job/research/portfolio/fit-score/memory input.
+- Output: `{ proposalText: string }`.
+- Validation: `WriterOutputSchema` (`.strict()`).
+- Prompt constraints: 3–5 paragraphs, opens with a brief introduction referencing the job/client, highlights relevant portfolio projects, addresses strengths and frames gaps proactively, uses research to show understanding, closes with a call to action, professional-but-personable tone, no generic filler.
+- Memory: consumes the user's formatted `USER PROPOSAL PREFERENCES` (see [Memory System](#memory-system)); honors them unless they conflict with job requirements or verified portfolio data.
+- Multi-provider: the supervisor runs one Writer pass per configured provider **in parallel** (`Promise.allSettled`) and persists each outcome as its own `Proposal` row. Groq is always used; Gemini is added when `GEMINI_API_KEY` is set.
+
+## Memory System
+
+ProposalPilot has a **persistent, key/value user memory** — structured preferences, not vector/RAG retrieval.
+
+- **What it is**: `UserMemory` rows owned by a user, each `{ key, value }` with unique `(userId, key)`, so editing a preference updates it in place.
+- **Where it is stored**: PostgreSQL, the `UserMemory` table (Prisma model in `backend/prisma/schema.prisma`).
+- **How it is retrieved**: `MemoryStore.getAllForUser(userId)` (`PostgresMemoryStore`), newest first.
+- **Which agent consumes it**: the Writer Agent. The supervisor builds memory context **once** after Fit Score and hands the same formatted string to every provider.
+- **How it affects proposals**: formatted as a `USER PROPOSAL PREFERENCES` block injected into the Writer prompt with explicit instructions to apply the preferences **unless they conflict** with job requirements or verified portfolio information.
+- **How it is managed**: `GET /users/me/memory`, `PUT /users/me/memory/:key`, `DELETE /users/me/memory/:key` (authenticated). There is no frontend UI for memory — the API is the management surface.
+
+Per-analysis persistence (`Analysis`, `Research`, `FitAssessment`, `Proposal`, `AnalysisPortfolioMatch`) is history and is **never re-read as agent context**; `UserMemory` is the only store injected into an LLM stage across runs.
+
+## Failure Handling
+
+**Analysis-level failure** — a stage failure marks the whole `Analysis` as `FAILED`:
+
+- Stage 1 (`Research` or `Portfolio` rejects, or web search never yields results): `status = FAILED`, `errorMessage` like `Research stage failed; Portfolio matching failed`.
+- Stage 2 (Fit Score LLM/validation failure): `status = FAILED`, `errorMessage = "Fit assessment failed"`.
+- Stage 3 (all writers fail): `status = FAILED`, `errorMessage = "Proposal generation failed"`.
+
+API mapping: `User not found` / `Job not found` → `404`; other workflow failures → `500` with `{ analysisId, status: "FAILED", error }`. Response messages are sanitized (no stack traces, secrets, or `ECONNREFUSED`/`GROQ` text).
+
+**Per-provider proposal failure** — independent of analysis status:
+
+- Each provider outcome is persisted as its own `Proposal` row: `status = COMPLETED` (with `content`) or `FAILED` (empty `content`, `errorMessage` sanitized to ≤ 200 chars).
+- A single failed provider does **not** fail the analysis; only when **every** provider fails does the analysis become `FAILED`.
+- The results page renders one card per provider with a `Completed` / `Failed` badge and a friendly message (`frontend/src/lib/proposalErrors.ts`) that hides raw provider/connection details.
+
+## Testing
+
+**Framework:** Vitest 4 (backend only). The frontend has no automated tests.
+
+**Location:** `backend/tests/**/*.test.ts` (globals enabled).
+
+**Commands (from `backend/`):**
+
+```bash
+npm test                 # vitest run — full suite
+npm run test:watch       # vitest — watch mode
+npx vitest run --coverage   # coverage report (v8 provider, text/json/html reporters)
+```
+
+**Coverage:** `vitest.config.ts` schedules V8 coverage over `src/**/*.ts` with thresholds (statements/branches/functions/lines) of 70%. Thresholds are only enforced when coverage is enabled. Current suite: **23 test files, 320 tests, all passing** (verified against this branch).
+
+**Frontend checks:** `cd frontend && npm run lint` (ESLint). There is no test runner configured for the frontend.
+
+## Build / Production
+
+**Backend:**
+
+```bash
+cd backend
+npm run build            # tsc -p .  →  dist/
+npm start                # node dist/index.js
+```
+
+**Frontend:**
+
+```bash
+cd frontend
+npm run build            # next build
+npm start                # next start (serves the production build)
+```
+
+**Deployment:** not configured. The repository contains no Dockerfile, Compose file, CI workflow, or hosting configuration — running in production means running these two processes (plus PostgreSQL) yourself.
+
+## Troubleshooting
+
+| Symptom | Likely cause / fix |
+|---|---|
+| Backend exits immediately / throws on start | Missing required env var. `env.ts` throws for missing `DATABASE_URL` and `JWT_SECRET`; `createGroqClientFromEnv()` throws for missing `GROQ_API_KEY`. Fill `backend/.env`. |
+| `PrismaClientInitializationError` / connection refused | PostgreSQL is not running or `DATABASE_URL` is wrong. Verify with `pg_isready -h localhost -p 5432`, then `npx prisma migrate dev`. |
+| Prisma client is out of sync with the schema | Run `npx prisma generate` (and `npx prisma migrate dev` if columns are missing). |
+| `Job_title_clientName_key` violation or duplicate jobs | The unique index is expected — `npm run ingest:jobs` reports such records as duplicates rather than errors. |
+| `429 Too Many Requests` on analyze | Rate-limited: `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` (default 10 per minute). Wait or raise the limit. |
+| Analysis fails during LLM stages | Verify the API keys (Groq is required) and that the network can reach the provider. A `FAILED` proposal card with a friendly message is expected per-provider behavior. |
+| Frontend can't reach the backend | Check `NEXT_PUBLIC_API_URL` matches the backend; the browser also enforces CORS, so `FRONTEND_URL` in `backend/.env` must match the frontend origin (default `http://localhost:3001`). |
+| Frontend and backend port conflict | Both default to 3000. Run the frontend with `npm run dev -- -p 3001` (see Step 7) or change `PORT` in `backend/.env`. |
+| `401 Authentication required` on page load | No valid `auth_token` cookie. Register/login at `/register` and `/login`. |
+| `Invalid email or password` | Credentials don't match; passwords are hashed with bcrypt, so they cannot be recovered from the DB. |
 
 ## Contributing
 
-Follow normal Git workflow against feature branches; include unit/integration tests where appropriate. Target code stays in `backend/` and `frontend/`; this README and `prompts.md` describe verified state only.
-
-## Known limitation: no session/cross-analysis memory
-
-The current pipeline (research, portfolio, fit-score, writer agents) is stateless per stage — each agent receives a single-shot prompt built from explicit function arguments, with no persisted conversation history the way the Phase 2 createAgent factory's closure-based messages array provided. Data does flow correctly between pipeline stages via arguments (research/portfolio results are passed into fitScoreAgent, fitScoreAgent's result into writerAgent), but there is no memory of past analyses across separate runs for the same user, and no in-agent multi-turn memory within a single stage.
-
-This is a gap against the original proposal's stated "session memory keeps track of the current job and portfolio" and "past proposals and client research get stored... so matching gets better" claims. Deferring this to Week 7 as a secondary AI feature (using past Analysis/Research rows as retrieval context for new analyses), rather than retrofitting it now, since the current pipeline works end-to-end and the risk of destabilizing working code outweighs adding this mid-week.
+Follow the normal Git workflow on feature branches and include unit/integration tests where appropriate. Target code stays in `backend/` and `frontend/`. This README and `prompts.md` describe verified state only — if a claim here disagrees with the code, the code wins.
