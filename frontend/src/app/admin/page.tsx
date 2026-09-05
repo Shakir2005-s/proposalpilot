@@ -16,8 +16,8 @@ export default function AdminPage() {
     let mounted = true;
     (async () => {
       try {
-        const items = await getJobs();
-        if (mounted) setJobs(items);
+        const { jobs } = await getJobs(1, 50);
+        if (mounted) setJobs(jobs);
       } catch (err) {
         if (mounted) setError(err instanceof Error ? err.message : 'Failed to load jobs');
       }
@@ -44,8 +44,8 @@ export default function AdminPage() {
         await createJobAdmin(form);
         setSuccess('Job created successfully.');
       }
-      const items = await getJobs();
-      setJobs(items);
+      const { jobs } = await getJobs(1, 50);
+      setJobs(jobs);
       setForm(emptyForm());
       setEditingId(null);
     } catch (err) {

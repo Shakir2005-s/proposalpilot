@@ -20,7 +20,9 @@ vi.mock('../src/lib/prisma', () => {
       job: {
         findMany: vi.fn(),
         findUnique: vi.fn(),
+        count: vi.fn(),
       },
+      $transaction: vi.fn((queries: Promise<unknown>[]) => Promise.all(queries)),
       analysis: {
         findFirst: vi.fn(),
       },
@@ -99,13 +101,69 @@ describe('GET /health', () => {
 });
 
 describe('GET /jobs', () => {
-  it('returns the list of jobs', async () => {
+  it('returns the first page with default pagination', async () => {
     mockPrisma.job.findMany.mockResolvedValue([
       { id: UUID, title: 'Dev', description: 'd', clientName: 'Co', source: 'mock' },
     ] as any);
+    mockPrisma.job.count.mockResolvedValue(12);
     const { status, body } = await request('/jobs');
     expect(status).toBe(200);
-    expect(body).toHaveLength(1);
+    expect(body).toEqual({
+      jobs: [{ id: UUID, title: 'Dev', description: 'd', clientName: 'Co', source: 'mock' }],
+      total: 12,
+      page: 1,
+      totalPages: 2,
+    });
+    expect(mockPrisma.job.findMany).toHaveBeenCalledWith({ skip: 0, take: 10 });
+  });
+
+  it('supports a custom page and limit', async () => {
+    mockPrisma.job.findMany.mockResolvedValue([] as any);
+    mockPrisma.job.count.mockResolvedValue(12);
+    const { status, body } = await request('/jobs?page=2&limit=10');
+    expect(status).toBe(200);
+    expect(body).toEqual({ jobs: [], total: 12, page: 2, totalPages: 2 });
+    expect(mockPrisma.job.findMany).toHaveBeenCalledWith({ skip: 10, take: 10 });
+  });
+
+  it('returns an empty page when the requested page is beyond available results', async () => {
+    mockPrisma.job.findMany.mockResolvedValue([] as any);
+    mockPrisma.job.count.mockResolvedValue(5);
+    const { status, body } = await request('/jobs?page=9&limit=10');
+    expect(status).toBe(200);
+    expect(body).toEqual({ jobs: [], total: 5, page: 9, totalPages: 1 });
+  });
+
+  it('returns totalPages 0 for an empty job list', async () => {
+    mockPrisma.job.findMany.mockResolvedValue([] as any);
+    mockPrisma.job.count.mockResolvedValue(0);
+    const { status, body } = await request('/jobs');
+    expect(status).toBe(200);
+    expect(body).toEqual({ jobs: [], total: 0, page: 1, totalPages: 0 });
+  });
+
+  it('rejects an invalid page with 400', async () => {
+    for (const bad of ['abc', '0', '-1', '1.5', '']) {
+      const { status, body } = await request(`/jobs?page=${encodeURIComponent(bad)}`);
+      expect(status).toBe(400);
+      expect((body as any).error).toBeDefined();
+    }
+  });
+
+  it('rejects an invalid limit with 400', async () => {
+    for (const bad of ['abc', '0', '-3', '2.5', '', '1000']) {
+      const { status, body } = await request(`/jobs?limit=${encodeURIComponent(bad)}`);
+      expect(status).toBe(400);
+      expect((body as any).error).toBeDefined();
+    }
+  });
+
+  it('rejects a page above the maximum as an invalid input', async () => {
+    mockPrisma.job.findMany.mockResolvedValue([] as any);
+    mockPrisma.job.count.mockResolvedValue(60);
+    const { status, body } = await request('/jobs?page=2&limit=100');
+    expect(status).toBe(400);
+    expect((body as any).error).toBeDefined();
   });
 });
 

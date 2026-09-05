@@ -7,6 +7,13 @@ export type Job = {
   createdAt: string;
 };
 
+export type JobsResponse = {
+  jobs: Job[];
+  total: number;
+  page: number;
+  totalPages: number;
+};
+
 export type User = {
   id: string;
   name: string;

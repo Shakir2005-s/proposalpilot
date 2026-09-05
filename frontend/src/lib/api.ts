@@ -1,4 +1,4 @@
-import { Job, Analysis, AnalyzeResponse, User, LoginResponse, RegisterResponse } from './types';
+import { Job, Analysis, AnalyzeResponse, User, LoginResponse, RegisterResponse, JobsResponse } from './types';
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000';
 
@@ -17,9 +17,10 @@ async function handleResponse<T>(res: Response): Promise<T> {
   return (await res.json()) as T;
 }
 
-export async function getJobs(): Promise<Job[]> {
-  const res = await fetch(`${BASE}/jobs`, { cache: 'no-store', credentials: 'include' });
-  return handleResponse<Job[]>(res);
+export async function getJobs(page = 1, limit = 10): Promise<JobsResponse> {
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  const res = await fetch(`${BASE}/jobs?${params}`, { cache: 'no-store', credentials: 'include' });
+  return handleResponse<JobsResponse>(res);
 }
 
 export async function getJob(id: string): Promise<Job> {

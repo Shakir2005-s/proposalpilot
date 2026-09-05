@@ -1,11 +1,24 @@
 import { Request, Response, NextFunction } from 'express';
+import { z } from 'zod';
 import * as jobsService from '../services/jobs.service';
 import { validateUuid } from '../utils/validation';
 import prisma from '../lib/prisma';
 
+const getJobsQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(jobsService.DEFAULT_PAGE),
+  limit: z.coerce.number().int().min(1).max(jobsService.MAX_LIMIT).default(jobsService.DEFAULT_LIMIT),
+});
+
 export async function getJobs(req: Request, res: Response, next: NextFunction) {
   try {
-    const jobs = await jobsService.getJobs();
+    const parsed = getJobsQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      const message = parsed.error.errors[0]?.message || 'Validation failed';
+      return res.status(400).json({ error: message });
+    }
+
+    const { page, limit } = parsed.data;
+    const jobs = await jobsService.getJobs(page, limit);
     res.json(jobs);
   } catch (err) {
     next(err);

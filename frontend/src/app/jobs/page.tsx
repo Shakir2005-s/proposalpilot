@@ -1,17 +1,58 @@
 import Link from 'next/link';
 import { getJobs } from '@/lib/api';
-import type { Job } from '@/lib/types';
+import type { Job, JobsResponse } from '@/lib/types';
 import Protected from '@/components/Protected';
 
-export default async function JobsPage() {
-  let jobs: Job[] = [];
+const PAGE_SIZE = 10;
+
+type JobsSearchParams = Record<string, string | string[] | undefined>;
+
+function parsePage(value: string | string[] | undefined): number {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (!raw) return 1;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed >= 1 ? parsed : 1;
+}
+
+function paginationHref(pathname: string, params: JobsSearchParams, page: number): string {
+  const next = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (Array.isArray(value)) {
+      for (const v of value) next.append(key, v);
+    } else if (value !== undefined) {
+      next.set(key, value);
+    }
+  }
+  if (page <= 1) {
+    next.delete('page');
+  } else {
+    next.set('page', String(page));
+  }
+  const qs = next.toString();
+  return qs ? `${pathname}?${qs}` : pathname;
+}
+
+const linkClasses = 'px-3 py-1.5 text-sm text-blue-600 border border-blue-200 rounded-md hover:bg-blue-50 transition-colors';
+const disabledClasses = 'px-3 py-1.5 text-sm text-gray-400 border border-gray-200 rounded-md cursor-not-allowed';
+
+export default async function JobsPage({
+  searchParams,
+}: {
+  searchParams: Promise<JobsSearchParams>;
+}) {
+  const params = await searchParams;
+  const page = parsePage(params.page);
+
+  let data: JobsResponse | null = null;
   let error: string | null = null;
 
   try {
-    jobs = await getJobs();
+    data = await getJobs(page, PAGE_SIZE);
   } catch (err: unknown) {
     error = err instanceof Error ? err.message : String(err);
   }
+
+  const jobs: Job[] = data?.jobs ?? [];
 
   return (
     <Protected>
@@ -24,9 +65,18 @@ export default async function JobsPage() {
           </div>
         )}
 
-        {!error && jobs.length === 0 && (
+        {!error && data && data.total === 0 && (
           <div className="p-6 border border-dashed border-gray-300 rounded-lg text-center text-gray-500">
             No jobs available. Run the ingestion worker to seed jobs.
+          </div>
+        )}
+
+        {!error && data && data.total > 0 && jobs.length === 0 && (
+          <div className="p-6 border border-dashed border-gray-300 rounded-lg text-center text-gray-500">
+            Page {page} is out of range.{' '}
+            <Link href="/jobs" className="text-blue-600 underline hover:text-blue-800">
+              View the first page
+            </Link>
           </div>
         )}
 
@@ -50,6 +100,32 @@ export default async function JobsPage() {
               </li>
             ))}
           </ul>
+        )}
+
+        {data && data.total > 0 && (
+          <nav aria-label="Pagination" className="mt-8 flex items-center justify-center gap-4">
+            {page > 1 ? (
+              <Link href={paginationHref('/jobs', params, page - 1)} className={linkClasses}>
+                Previous
+              </Link>
+            ) : (
+              <button disabled className={disabledClasses}>
+                Previous
+              </button>
+            )}
+            <span className="text-sm text-gray-600">
+              Page {page} of {data.totalPages}
+            </span>
+            {page < data.totalPages ? (
+              <Link href={paginationHref('/jobs', params, page + 1)} className={linkClasses}>
+                Next
+              </Link>
+            ) : (
+              <button disabled className={disabledClasses}>
+                Next
+              </button>
+            )}
+          </nav>
         )}
       </main>
     </Protected>
