@@ -26,6 +26,15 @@ export type User = {
 export type LoginResponse = User;
 export type RegisterResponse = User;
 
+export type UserMemoryItem = {
+  id: string;
+  userId: string;
+  key: string;
+  value: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type PortfolioProject = {
   id: string;
   userId: string;

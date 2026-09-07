@@ -1,6 +1,7 @@
 "use client";
 import SkillsSection from '@/components/SkillsSection';
 import PortfolioSection from '@/components/PortfolioSection';
+import PreferencesSection from '@/components/PreferencesSection';
 import Protected from '@/components/Protected';
 
 export default function ProfilePage() {
@@ -10,7 +11,7 @@ export default function ProfilePage() {
         <header className="mb-8">
           <h1 className="text-3xl font-semibold text-ink font-display">Profile</h1>
           <p className="text-sm text-muted mt-2">
-            Manage your skills and portfolio to improve job matching.
+            Manage your skills, portfolio, and preferences to improve job matching.
           </p>
         </header>
 
@@ -21,6 +22,10 @@ export default function ProfilePage() {
           <div className="md:col-span-1">
             <PortfolioSection />
           </div>
+        </div>
+
+        <div className="mt-8">
+          <PreferencesSection />
         </div>
       </div>
     </Protected>

@@ -1,4 +1,4 @@
-import { Job, Analysis, AnalyzeResponse, User, LoginResponse, RegisterResponse, JobsResponse } from './types';
+import { Job, Analysis, AnalyzeResponse, User, LoginResponse, RegisterResponse, JobsResponse, UserMemoryItem } from './types';
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000';
 
@@ -145,6 +145,35 @@ export async function updateUserPortfolioProject(projectId: string, project: { t
 
 export async function deleteUserPortfolioProject(projectId: string) {
   const res = await fetch(`${BASE}/profile/me/portfolio-projects/${encodeURIComponent(projectId)}`, {
+    method: 'DELETE',
+    credentials: 'include',
+  });
+  if (res.status === 204) return true;
+  return handleResponse<boolean>(res);
+}
+
+// Memory (user preferences)
+// Mirrors the backend's validation limits in memory.controller.ts.
+export const MAX_MEMORY_KEY_LENGTH = 100;
+export const MAX_MEMORY_VALUE_LENGTH = 2000;
+
+export async function getUserMemory(): Promise<UserMemoryItem[]> {
+  const res = await fetch(`${BASE}/users/me/memory`, { cache: 'no-store', credentials: 'include' });
+  return handleResponse<UserMemoryItem[]>(res);
+}
+
+export async function upsertUserMemory(key: string, value: string): Promise<UserMemoryItem> {
+  const res = await fetch(`${BASE}/users/me/memory/${encodeURIComponent(key)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ value }),
+  });
+  return handleResponse<UserMemoryItem>(res);
+}
+
+export async function deleteUserMemory(key: string): Promise<boolean> {
+  const res = await fetch(`${BASE}/users/me/memory/${encodeURIComponent(key)}`, {
     method: 'DELETE',
     credentials: 'include',
   });
