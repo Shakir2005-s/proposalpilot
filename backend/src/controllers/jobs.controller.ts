@@ -1,0 +1,30 @@
+import { Request, Response, NextFunction } from 'express';
+import * as jobsService from '../services/jobs.service';
+import { validateUuid } from '../utils/validation';
+
+export async function getJobs(req: Request, res: Response, next: NextFunction) {
+  try {
+    const jobs = await jobsService.getJobs();
+    res.json(jobs);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getJobById(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params;
+    if (!validateUuid(id)) {
+      return res.status(400).json({ error: 'Invalid job id' });
+    }
+
+    const job = await jobsService.getJobById(id);
+    if (!job) {
+      return res.status(404).json({ error: 'Not Found' });
+    }
+
+    res.json(job);
+  } catch (err) {
+    next(err);
+  }
+}
