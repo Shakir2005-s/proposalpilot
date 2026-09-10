@@ -1,0 +1,88 @@
+services:
+  postgres:
+    image: postgres:16
+
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: proposalpilot
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d proposalpilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  migrate:
+    build:
+      context: ./backend
+      target: builder
+
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/proposalpilot?schema=public
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+    command: ["npx", "prisma", "migrate", "deploy"]
+
+  ingest:
+    build:
+      context: ./backend
+      target: builder
+
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/proposalpilot?schema=public
+
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+    command: ["npm", "run", "ingest:jobs"]
+
+  backend:
+    build:
+      context: ./backend
+
+    environment:
+      PORT: 3000
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/proposalpilot?schema=public
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRES_IN: 24h
+      FRONTEND_URL: http://localhost:3000
+      NODE_ENV: production
+      GROQ_API_KEY: ${GROQ_API_KEY}
+      GROQ_MODEL: ${GROQ_MODEL}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      GEMINI_MODEL: ${GEMINI_MODEL}
+
+    ports:
+      - "3001:3000"
+
+    depends_on:
+      ingest:
+        condition: service_completed_successfully
+
+  frontend:
+    build:
+      context: ./frontend
+
+      args:
+       NEXT_PUBLIC_API_URL: http://localhost:3001
+
+    environment:
+      NODE_ENV: production
+
+    ports:
+      - "3000:3000"
+
+    depends_on:
+      backend:
+        condition: service_started
+
+volumes:
+  postgres_data:
