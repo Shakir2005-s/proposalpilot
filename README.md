@@ -50,48 +50,78 @@ Not implemented (do not assume): asynchronous analysis queue/polling, scheduled 
 
 Four moving parts, all present in the repository:
 
-- **Backend** — Node.js + TypeScript + Express + Prisma (PostgreSQL). Exposes the REST API, owns authentication, and runs the in-process agent orchestrator. The pipeline executes inside the HTTP request.
+- **Backend** — Node.js + TypeScript + Express + Prisma (PostgreSQL). Exposes the REST API, owns authentication, and runs the in-process agent orchestrator. The analysis pipeline executes inside the HTTP request.
+
 - **Frontend** — Next.js (App Router) + React + Tailwind CSS v4. Authenticated pages for jobs, analysis results, profile, and admin; auth-aware sticky navigation.
+
 - **Worker** — a CLI job-ingestion worker that reads the mock jobs source, validates records, and writes them to the database.
-- **Composition root** — `backend/src/composition/proposalPilot.ts` builds the concrete Groq client (always), the optional Gemini client (when configured), and the PostgreSQL memory store, then injects them into the supervisor.
+
+- **Composition root** — `backend/src/composition/proposalPilot.ts` creates the Groq client, optionally creates the Gemini client when configured, creates the PostgreSQL memory store, and injects these dependencies into the proposal pipeline.
 
 ```mermaid
 flowchart TB
+    User["Freelancer"]
+
     subgraph PP["PROPOSALPILOT"]
         Frontend["Web Application<br/>Next.js / React"]
         API["API Server<br/>Express / TypeScript"]
-        Supervisor["Supervisor<br/>(deterministic orchestrator)"]
-        subgraph Agents["AI Agent Modules"]
-            Research["Research Agent<br/>(LLM-directed web-search loop)"]
-            Portfolio["Portfolio Agent"]
+
+        subgraph Pipeline["Proposal Analysis Pipeline"]
+            Supervisor["Supervisor<br/>(deterministic orchestrator)"]
+
+            subgraph Stage1["Stage 1 — Parallel"]
+                Research["Research Agent<br/>(LLM-directed web-search loop)"]
+                Portfolio["Portfolio Agent"]
+            end
+
             Fit["Fit Score Agent"]
-            Writer["Writer Agent"]
+
+            Memory["Load User Memory<br/>(PostgreSQL)"]
+
+            subgraph Stage3["Stage 3 — Parallel Writer Calls"]
+                GroqWriter["Writer Agent<br/>Groq"]
+                GeminiWriter["Writer Agent<br/>Gemini"]
+            end
         end
-        subgraph Memory["Memory"]
+
+        subgraph MemoryLayer["Memory"]
             Store["MemoryStore interface"]
             PostgresMemory["PostgresMemoryStore"]
         end
+
         Database[("PostgreSQL via Prisma")]
     end
-    Mock["Mock Jobs API (CLI worker)"]
+
     Search["DuckDuckGo Instant Answer API"]
-    User["Freelancer"]
+    Mock["Mock Jobs API<br/>(CLI worker)"]
+
     User -->|HTTPS| Frontend
     Frontend -->|REST API| API
-    API --> Database
     API --> Supervisor
+
     Supervisor --> Research
     Supervisor --> Portfolio
+
+    Research -->|Web search| Search
+
     Research --> Fit
     Portfolio --> Fit
-    Fit --> Writer
-    Research --> Search
-    Writer --> Store
+
+    Fit --> Memory
+
+    Memory --> Store
     Store --> PostgresMemory
     PostgresMemory --> Database
-    Mock --> Database
-    Agents -.->|LLMProvider| Groq["Groq (groq-sdk)"]
-    Writer -.->|secondary LLMProvider (optional)| Gemini["Google Gemini (@google/genai)"]
+
+    Memory -->|same writerContext| GroqWriter
+    Memory -->|same writerContext| GeminiWriter
+
+    GroqWriter -->|Proposal result| Database
+    GeminiWriter -->|Proposal result| Database
+
+    Supervisor -->|persist analysis| Database
+
+    Mock -->|ingest jobs| Database
 ```
 
 ## Project Structure
