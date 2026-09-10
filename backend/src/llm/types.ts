@@ -10,14 +10,6 @@ export interface AgentResult<T = unknown> {
   data: T;
 }
 
-export type ToolResult<T = unknown> = {
-  ok: true;
-  data: T;
-} | {
-  ok: false;
-  error: string;
-};
-
 export interface Logger {
   info(...args: unknown[]): void;
   warn(...args: unknown[]): void;
@@ -27,4 +19,8 @@ export interface Logger {
 export interface LLMResponse<T = unknown> {
   success: boolean;
   output: T | null;
+}
+
+export interface LLMProvider {
+  generate<T = unknown>(prompt: string): Promise<LLMResponse<T>>;
 }
